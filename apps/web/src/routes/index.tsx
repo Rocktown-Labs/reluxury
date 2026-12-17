@@ -43,9 +43,11 @@ function HomeComponent() {
   const loaderData = Route.useLoaderData();
 
   const { data: contact } = useQuery(footerContactQueryOptions());
-  const address = contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
+  const address =
+    contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
   const phone = contact?.phone ?? "(501) 404-8696";
-  const hours = contact?.hours ?? "Tue–Fri: 10am–6pm\nSat: 10am–5pm\nSun–Mon: Closed";
+  const hours =
+    contact?.hours ?? "Tue–Fri: 10am–6pm\nSat: 10am–5pm\nSun–Mon: Closed";
   const [addressLine, ...addressRest] = address.split("\n");
 
   const { data: featured, isLoading: featuredLoading } = useQuery({
