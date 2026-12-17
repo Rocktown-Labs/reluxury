@@ -1,11 +1,11 @@
 import { Button } from "@reluxury/ui/components/button";
+import { useQuery } from "@tanstack/react-query";
 import {
   Outlet,
   createFileRoute,
   useRouterState,
 } from "@tanstack/react-router";
 import { Calendar } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 
 import EventCard from "@/components/event-card";
 import { getEvents } from "@/functions/store";

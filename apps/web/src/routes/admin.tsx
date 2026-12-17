@@ -60,8 +60,8 @@ import { toast } from "sonner";
 import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
 import StaffManagement from "@/components/admin/staff-management";
-import RequiredMark from "@/components/required-mark";
 import CalendarAdmin from "@/components/calendar-admin";
+import RequiredMark from "@/components/required-mark";
 import {
   adminGetStats,
   adminGetProducts,
@@ -424,7 +424,7 @@ function AdminDashboard() {
   };
 
   const didAutoNavigate = useRef(false);
-  const {viewer} = loaderData;
+  const { viewer } = loaderData;
   useEffect(() => {
     if (didAutoNavigate.current || viewer.isFullAdmin) {
       return;
@@ -989,7 +989,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2">
-          <Label>Phone <RequiredMark /></Label>
+          <Label>
+            Phone <RequiredMark />
+          </Label>
           <Input
             value={formData.phone}
             inputMode="tel"
@@ -1005,7 +1007,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2">
-          <Label>Address <RequiredMark /></Label>
+          <Label>
+            Address <RequiredMark />
+          </Label>
           <Textarea
             value={formData.address}
             onChange={(e) =>
@@ -1016,7 +1020,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2 sm:col-span-2">
-          <Label>Hours <RequiredMark /></Label>
+          <Label>
+            Hours <RequiredMark />
+          </Label>
           <Textarea
             value={formData.hours}
             onChange={(e) =>
@@ -1100,9 +1106,7 @@ function DashboardStats({
     .slice(0, 5);
   const lowStockProducts = (products ?? [])
     .filter((product: any) => (product.quantity ?? 0) <= lowStockThreshold)
-    .toSorted(
-      (a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0)
-    );
+    .toSorted((a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0));
   const lowStockCount = lowStockProducts.length;
   const topLowStock = lowStockProducts.slice(0, 5);
 
@@ -1970,7 +1974,9 @@ function ProductsAdmin({
           <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-2">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Title <RequiredMark /></Label>
+                <Label>
+                  Title <RequiredMark />
+                </Label>
                 <Input
                   value={formData.title}
                   onChange={(e) =>
@@ -1988,7 +1994,9 @@ function ProductsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Slug <RequiredMark /></Label>
+                <Label>
+                  Slug <RequiredMark />
+                </Label>
                 <Input
                   value={formData.slug}
                   onChange={(e) =>
@@ -2014,7 +2022,9 @@ function ProductsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Price <RequiredMark /></Label>
+                <Label>
+                  Price <RequiredMark />
+                </Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -2041,7 +2051,9 @@ function ProductsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label>Category <RequiredMark /></Label>
+                <Label>
+                  Category <RequiredMark />
+                </Label>
                 <select
                   value={formData.categoryId}
                   onChange={(e) =>
@@ -2556,7 +2568,9 @@ function CategoriesAdmin({ categories }: { categories: any[] }) {
             className="space-y-4 mt-2"
           >
             <div className="space-y-2">
-              <Label htmlFor="cat-name">Category Name <RequiredMark /></Label>
+              <Label htmlFor="cat-name">
+                Category Name <RequiredMark />
+              </Label>
               <Input
                 id="cat-name"
                 value={name}
@@ -3031,7 +3045,9 @@ function EventsAdmin({
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Title <RequiredMark /></Label>
+                <Label>
+                  Title <RequiredMark />
+                </Label>
                 <Input
                   value={formData.title}
                   onChange={(e) =>
@@ -3047,7 +3063,9 @@ function EventsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Slug <RequiredMark /></Label>
+                <Label>
+                  Slug <RequiredMark />
+                </Label>
                 <Input
                   value={formData.slug}
                   onChange={(e) =>
@@ -3072,7 +3090,9 @@ function EventsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Start Date & Time <RequiredMark /></Label>
+                <Label>
+                  Start Date & Time <RequiredMark />
+                </Label>
                 <Input
                   type="datetime-local"
                   value={formData.startDate}
@@ -3097,7 +3117,9 @@ function EventsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label>Price ($) <RequiredMark /></Label>
+                <Label>
+                  Price ($) <RequiredMark />
+                </Label>
                 <Input
                   type="number"
                   value={formData.price}
@@ -3405,7 +3427,9 @@ function AlterationsAdmin({
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Select Customer <RequiredMark /></Label>
+              <Label>
+                Select Customer <RequiredMark />
+              </Label>
               <select
                 value={manualData.userId}
                 onChange={(e) =>
@@ -3424,7 +3448,9 @@ function AlterationsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Service Type <RequiredMark /></Label>
+                <Label>
+                  Service Type <RequiredMark />
+                </Label>
                 <Input
                   value={manualData.serviceType}
                   placeholder="e.g. Jeans Hemming, Suit Alterations"
@@ -3438,7 +3464,9 @@ function AlterationsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Garment/Item Description <RequiredMark /></Label>
+                <Label>
+                  Garment/Item Description <RequiredMark />
+                </Label>
                 <Input
                   value={manualData.itemDescription}
                   placeholder="e.g. Levi's 501 Blue, Armani Charcoal Jacket"
@@ -3455,7 +3483,9 @@ function AlterationsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2 col-span-2">
-                <Label>Appointment Date <RequiredMark /></Label>
+                <Label>
+                  Appointment Date <RequiredMark />
+                </Label>
                 <Input
                   type="datetime-local"
                   value={manualData.preferredDate}
@@ -4097,7 +4127,9 @@ function PromotionsAdmin({
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Banner Title <RequiredMark /></Label>
+              <Label>
+                Banner Title <RequiredMark />
+              </Label>
               <Input
                 value={formData.title}
                 placeholder="e.g. Summer Collection Arrivals!"

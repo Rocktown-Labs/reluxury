@@ -103,7 +103,12 @@ export const verification = sqliteTable(
 
 export const userRelations = relations(user, ({ many }) => ({
   accounts: many(account),
-  alterationBookings: many(alterationBookings),
+  alterationBookings: many(alterationBookings, {
+    relationName: "alterationCustomer",
+  }),
+  assignedAlterationBookings: many(alterationBookings, {
+    relationName: "alterationAssignee",
+  }),
   cartItems: many(cartItems),
   eventRegistrations: many(eventRegistrations),
   orders: many(orders),
