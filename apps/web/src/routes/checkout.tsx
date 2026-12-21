@@ -21,7 +21,11 @@ import { getCart } from "@/functions/cart";
 import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
 import { getProductsByIds } from "@/functions/store";
 import { authClient } from "@/lib/auth-client";
-import { getGuestCart, clearGuestCart } from "@/lib/guest-cart";
+import {
+  clearGuestCart,
+  getGuestCart,
+  removeFromGuestCart,
+} from "@/lib/guest-cart";
 import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
 import { footerContactQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
@@ -79,10 +83,12 @@ function CheckoutComponent() {
 
   const [guestItems, setGuestItems] = useState<CheckoutItem[]>([]);
   const [isLoadingGuest, setIsLoadingGuest] = useState(true);
+  const [unavailableGuestCount, setUnavailableGuestCount] = useState(0);
 
   useEffect(() => {
     if (session) {
       setGuestItems([]);
+      setUnavailableGuestCount(0);
       setIsLoadingGuest(false);
       return;
     }
@@ -99,9 +105,11 @@ function CheckoutComponent() {
       try {
         const products = await getProductsByIds({ data: ids });
         const merged: CheckoutItem[] = [];
+        const unavailable: typeof raw = [];
         for (const item of raw) {
           const product = products.find((p) => p.id === item.productId);
           if (!product) {
+            unavailable.push(item);
             continue;
           }
           merged.push({
@@ -116,6 +124,10 @@ function CheckoutComponent() {
             quantity: item.quantity,
           });
         }
+        for (const item of unavailable) {
+          removeFromGuestCart(item.productId, item.size ?? null);
+        }
+        setUnavailableGuestCount(unavailable.length);
         setGuestItems(merged);
       } catch {
         toast.error("Failed to load cart");
@@ -402,6 +414,16 @@ function CheckoutComponent() {
         <h1 className="font-display text-2xl text-foreground mb-4">
           Your cart is empty
         </h1>
+        {unavailableGuestCount > 0 && (
+          <p
+            role="status"
+            className="mx-auto mb-6 max-w-md text-sm text-amber-300"
+          >
+            {unavailableGuestCount === 1
+              ? "1 item in your cart is no longer available and was removed."
+              : `${unavailableGuestCount} items in your cart are no longer available and were removed.`}
+          </p>
+        )}
         <Link to="/shop">
           <Button className="bg-gold text-primary-foreground hover:bg-gold-dark">
             Continue Shopping
@@ -424,6 +446,17 @@ function CheckoutComponent() {
       <h1 className="font-display text-3xl font-light text-foreground mb-8">
         Checkout
       </h1>
+
+      {unavailableGuestCount > 0 && (
+        <div
+          role="status"
+          className="mb-6 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-sm text-amber-300"
+        >
+          {unavailableGuestCount === 1
+            ? "1 item in your cart is no longer available and was removed."
+            : `${unavailableGuestCount} items in your cart are no longer available and were removed.`}
+        </div>
+      )}
 
       <div className="grid lg:grid-cols-3 gap-12">
         {/* Form */}

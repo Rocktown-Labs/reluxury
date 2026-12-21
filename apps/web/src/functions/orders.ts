@@ -6,6 +6,7 @@ import {
   cartItems,
   products,
   eventRegistrations,
+  consignmentItems,
 } from "@reluxury/db/schema";
 import { env } from "@reluxury/env/server";
 import {
@@ -15,10 +16,11 @@ import {
   workshopConfirmHtml,
 } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
-import { eq, desc, and, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { notifyAdmin } from "@/lib/admin-notify";
+import { consignmentSaleBlockForItem } from "@/lib/consignment-store";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { isNewlyLowStock, readLowStockThreshold } from "@/lib/inventory";
@@ -143,6 +145,25 @@ function getCartWeightOz(
   return Math.max(totalWeight, DEFAULT_ITEM_WEIGHT_OZ);
 }
 
+async function releaseConsignmentClaims(
+  db: AppDb,
+  orderId: string,
+  itemIds: string[]
+) {
+  if (itemIds.length === 0) {
+    return;
+  }
+  await db
+    .update(consignmentItems)
+    .set({ soldOrderId: null, status: "listed" })
+    .where(
+      and(
+        inArray(consignmentItems.id, itemIds),
+        eq(consignmentItems.soldOrderId, orderId)
+      )
+    );
+}
+
 export const getCheckoutShippingRates = createServerFn({ method: "POST" })
   .inputValidator(shippingRateInputSchema)
   .middleware([authMiddleware])
@@ -229,6 +250,62 @@ export const createOrder = createServerFn({ method: "POST" })
       cart.some((item) => item.product.categoryId === "cat-workshops")
     ) {
       throw new Error("Sign in to register for workshops");
+    }
+
+    // Consigned items stay unsellable until terms are agreed, and items sold
+    // in store (or withdrawn) are removed from online availability.
+    const productIds = [...new Set(cart.map((item) => item.productId))];
+    const linkedItems = productIds.length
+      ? await db.query.consignmentItems.findMany({
+          where: inArray(consignmentItems.productId, productIds),
+        })
+      : [];
+    const linkedByProduct = new Map<string, typeof linkedItems>();
+    for (const linkedItem of linkedItems) {
+      if (!linkedItem.productId) {
+        continue;
+      }
+      const group = linkedByProduct.get(linkedItem.productId) ?? [];
+      group.push(linkedItem);
+      linkedByProduct.set(linkedItem.productId, group);
+    }
+    for (const item of cart) {
+      if (!item.product.isActive) {
+        throw new Error(`${item.product.title}: This item is not available`);
+      }
+      for (const linkedItem of linkedByProduct.get(item.productId) ?? []) {
+        const block = consignmentSaleBlockForItem(linkedItem);
+        if (block) {
+          throw new Error(`${item.product.title}: ${block}`);
+        }
+      }
+    }
+
+    // Claim each linked listed consignment item atomically before the order is
+    // committed so concurrent orders or in-store sales cannot double-sell it.
+    const claimedConsignmentIds: string[] = [];
+    for (const linkedItem of linkedItems) {
+      if (linkedItem.status !== "listed") {
+        continue;
+      }
+      const claimed = await db
+        .update(consignmentItems)
+        .set({ soldOrderId: orderId, status: "sold_online" })
+        .where(
+          and(
+            eq(consignmentItems.id, linkedItem.id),
+            eq(consignmentItems.status, "listed")
+          )
+        )
+        .returning({ id: consignmentItems.id });
+      if (claimed.length === 0) {
+        await releaseConsignmentClaims(db, orderId, claimedConsignmentIds);
+        const title =
+          cart.find((line) => line.productId === linkedItem.productId)?.product
+            .title ?? "Item";
+        throw new Error(`${title}: This item is no longer available`);
+      }
+      claimedConsignmentIds.push(linkedItem.id);
     }
 
     let subtotal = 0;
@@ -345,6 +422,7 @@ export const createOrder = createServerFn({ method: "POST" })
       if (committed) {
         return { orderId, orderNumber: committed.orderNumber };
       }
+      await releaseConsignmentClaims(db, orderId, claimedConsignmentIds);
       throw error;
     }
     const itemsForEmail = cart.map((item) => ({

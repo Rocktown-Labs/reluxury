@@ -12,6 +12,7 @@ import {
   shifts,
   categories,
   cartItems,
+  consignmentItems,
 } from "@reluxury/db/schema";
 import { env } from "@reluxury/env/server";
 import {
@@ -35,6 +36,7 @@ import {
 import { z } from "zod";
 
 import { auditAction } from "@/lib/audit";
+import { canSellConsignmentOnline } from "@/lib/consignment";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import {
@@ -244,6 +246,58 @@ export const adminCreateProduct = createServerFn({ method: "POST" })
     return { id };
   });
 
+async function assertLinkedConsignmentUpdateAllowed(
+  db: AppDb,
+  productId: string,
+  updateData: { isActive?: boolean; price?: number; salePrice?: number | null }
+) {
+  if (
+    updateData.price === undefined &&
+    updateData.salePrice === undefined &&
+    updateData.isActive !== true
+  ) {
+    return;
+  }
+  const [linked, current] = await Promise.all([
+    db.query.consignmentItems.findMany({
+      where: eq(consignmentItems.productId, productId),
+    }),
+    db.query.products.findFirst({
+      columns: { isActive: true, salePrice: true },
+      where: eq(products.id, productId),
+    }),
+  ]);
+  const agreedItem = linked.find((item) => item.termsStatus === "agreed");
+  if (agreedItem) {
+    if (
+      updateData.price !== undefined &&
+      updateData.price !== agreedItem.listingPrice
+    ) {
+      throw new Error(
+        "Price is locked by this item's agreed consignment terms snapshot"
+      );
+    }
+    if (
+      updateData.salePrice !== undefined &&
+      updateData.salePrice !== null &&
+      updateData.salePrice !== current?.salePrice
+    ) {
+      throw new Error(
+        "Discounts are locked by this item's agreed consignment terms snapshot"
+      );
+    }
+  }
+  if (
+    updateData.isActive === true &&
+    current?.isActive !== true &&
+    linked.some((item) => !canSellConsignmentOnline(item))
+  ) {
+    throw new Error(
+      "Agree consignment terms and publish this item from the Consignment tab before activating it online"
+    );
+  }
+}
+
 export const adminUpdateProduct = createServerFn({ method: "POST" })
   .inputValidator(
     z.object({
@@ -323,6 +377,8 @@ export const adminUpdateProduct = createServerFn({ method: "POST" })
     if (updateData.tags !== undefined) {
       update.tags = JSON.stringify(updateData.tags);
     }
+
+    await assertLinkedConsignmentUpdateAllowed(requireDb(db), id, updateData);
 
     await db.update(products).set(update).where(eq(products.id, id));
     return { success: true };

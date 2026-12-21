@@ -27,6 +27,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { consignmentOnlineFilter } from "@/lib/consignment-store";
 import { requireDb } from "@/lib/db";
 
 export const WORKSHOP_PRODUCT_CATEGORY_ID = "cat-workshops";
@@ -44,7 +45,11 @@ export const getProductsByIds = createServerFn({ method: "POST" })
       return [];
     }
     return db.query.products.findMany({
-      where: and(eq(products.isActive, true), inArray(products.id, ids)),
+      where: and(
+        eq(products.isActive, true),
+        consignmentOnlineFilter,
+        inArray(products.id, ids)
+      ),
       with: {
         category: true,
         images: {
@@ -80,7 +85,8 @@ export const getFeaturedProducts = createServerFn({ method: "GET" }).handler(
         eq(products.featured, true),
         eq(products.isActive, true),
         isNotNull(products.categoryId),
-        catalogProductFilter
+        catalogProductFilter,
+        consignmentOnlineFilter
       ),
       with: {
         category: true,
@@ -99,7 +105,11 @@ export const getNewArrivals = createServerFn({ method: "GET" }).handler(
     return db.query.products.findMany({
       limit: 8,
       orderBy: [desc(products.createdAt)],
-      where: and(eq(products.isActive, true), catalogProductFilter),
+      where: and(
+        eq(products.isActive, true),
+        catalogProductFilter,
+        consignmentOnlineFilter
+      ),
       with: {
         category: true,
         images: {
@@ -129,7 +139,11 @@ export const getProducts = createServerFn({ method: "GET" })
   )
   .handler(async ({ data }) => {
     const db = createDb();
-    const conditions = [eq(products.isActive, true), catalogProductFilter];
+    const conditions = [
+      eq(products.isActive, true),
+      catalogProductFilter,
+      consignmentOnlineFilter,
+    ];
 
     if (data.category) {
       conditions.push(eq(products.categoryId, data.category));
@@ -211,7 +225,8 @@ export const getProductBySlug = createServerFn({ method: "GET" })
       where: and(
         eq(products.slug, slug),
         eq(products.isActive, true),
-        catalogProductFilter
+        catalogProductFilter,
+        consignmentOnlineFilter
       ),
       with: {
         category: true,
@@ -228,7 +243,13 @@ export const getProductBrands = createServerFn({ method: "GET" }).handler(
     const results = await db
       .select({ brand: products.brand })
       .from(products)
-      .where(and(eq(products.isActive, true), catalogProductFilter))
+      .where(
+        and(
+          eq(products.isActive, true),
+          catalogProductFilter,
+          consignmentOnlineFilter
+        )
+      )
       .groupBy(products.brand);
     return results
       .map((r: { brand: string | null }) => r.brand)
@@ -242,7 +263,13 @@ export const getAvailableSizes = createServerFn({ method: "GET" }).handler(
     const rows = await db
       .select({ sizes: products.sizes })
       .from(products)
-      .where(and(eq(products.isActive, true), catalogProductFilter));
+      .where(
+        and(
+          eq(products.isActive, true),
+          catalogProductFilter,
+          consignmentOnlineFilter
+        )
+      );
     const seen = new Set<string>();
     for (const row of rows) {
       if (!row.sizes) {

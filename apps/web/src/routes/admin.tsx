@@ -52,10 +52,12 @@ import {
   Search,
   Tag,
   Truck,
+  HandCoins,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
 
+import ConsignmentManagement from "@/components/admin/consignment-management";
 import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
 import StaffManagement from "@/components/admin/staff-management";
@@ -101,6 +103,7 @@ import {
   adminClearShippoApiKey,
   adminSetBusinessSetupDone,
 } from "@/functions/admin";
+import { adminGetConsignmentOverview } from "@/functions/consignment";
 import { getUser } from "@/functions/get-user";
 import { adminGetIntakes } from "@/functions/intake";
 import {
@@ -124,6 +127,7 @@ import {
   adminStaffListQueryOptions,
   adminStaffMeQueryOptions,
   adminAuditLogQueryOptions,
+  adminConsignmentOverviewQueryOptions,
   adminIntakesQueryOptions,
   adminShiftsQueryOptions,
   footerContactQueryOptions,
@@ -158,6 +162,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   alterations: "alterations.manage",
   calendar: "workshops.manage",
   categories: "products.manage",
+  consignment: "intake.manage",
   customers: "customers.view",
   dashboard: null,
   events: "workshops.manage",
@@ -222,6 +227,7 @@ export const Route = createFileRoute("/admin")({
       auditLog,
       intakes,
       shifts,
+      consignmentOverview,
     ] = await Promise.all([
       maybe("dashboard", () => adminGetStats()),
       maybe("products", () => adminGetProducts()),
@@ -240,6 +246,7 @@ export const Route = createFileRoute("/admin")({
         : Promise.resolve(null),
       maybe("intake", () => adminGetIntakes()),
       maybe("schedule", () => adminGetShifts()),
+      maybe("consignment", () => adminGetConsignmentOverview()),
     ]);
     const staffRole = (session?.staff as { role?: string } | undefined)?.role;
     const viewerIsFullAdmin =
@@ -251,6 +258,7 @@ export const Route = createFileRoute("/admin")({
       alterations,
       auditLog,
       categories,
+      consignmentOverview,
       contact,
       customers,
       events,
@@ -275,6 +283,15 @@ export const Route = createFileRoute("/admin")({
       },
     };
   },
+  validateSearch: (search: Record<string, unknown>): { tab?: string } => {
+    if (
+      typeof search.tab === "string" &&
+      Object.hasOwn(TAB_PERMISSIONS, search.tab)
+    ) {
+      return { tab: search.tab };
+    }
+    return {};
+  },
 });
 
 function AdminComponent() {
@@ -292,7 +309,13 @@ function AdminComponent() {
 function AdminDashboard() {
   const loaderData = Route.useLoaderData();
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState("dashboard");
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const [activeTab, setActiveTab] = useState(
+    search.tab && Object.hasOwn(TAB_PERMISSIONS, search.tab)
+      ? search.tab
+      : "dashboard"
+  );
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const previousOrderCount = useRef<number | null>(null);
@@ -424,6 +447,19 @@ function AdminDashboard() {
     return !required || isFullAdmin || myPermissions.includes(required);
   };
 
+  const selectTab = (value: string) => {
+    setActiveTab(value);
+    setIsMobileMenuOpen(false);
+    void navigate({ replace: true, search: { tab: value } });
+  };
+
+  useEffect(() => {
+    if (!canSeeTab(activeTab)) {
+      setActiveTab("dashboard");
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, isFullAdmin, staffMe]);
+
   const didAutoNavigate = useRef(false);
   const { viewer } = loaderData;
   useEffect(() => {
@@ -451,6 +487,15 @@ function AdminDashboard() {
     initialData: loaderData.intakes,
     ...LIVE_ADMIN_QUERY_OPTIONS,
   });
+
+  const { data: consignmentOverview, isLoading: consignmentLoading } = useQuery(
+    {
+      ...adminConsignmentOverviewQueryOptions(),
+      enabled: canSeeTab("consignment"),
+      initialData: loaderData.consignmentOverview,
+      ...LIVE_ADMIN_QUERY_OPTIONS,
+    }
+  );
 
   const { data: shifts, isLoading: shiftsLoading } = useQuery({
     ...adminShiftsQueryOptions(),
@@ -526,6 +571,11 @@ function AdminDashboard() {
       label: "Intake",
       value: "intake",
     },
+    {
+      icon: HandCoins,
+      label: "Consignment",
+      value: "consignment",
+    },
     { icon: ShoppingCart, label: "Carts", value: "abandoned-carts" },
     { icon: Users, label: "Customers", value: "customers" },
     { icon: Megaphone, label: "Promotions", value: "promotions" },
@@ -597,10 +647,7 @@ function AdminDashboard() {
               return (
                 <button
                   key={tab.value}
-                  onClick={() => {
-                    setActiveTab(tab.value);
-                    setIsMobileMenuOpen(false);
-                  }}
+                  onClick={() => selectTab(tab.value)}
                   className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm transition-all duration-150 ${
                     isActive
                       ? "bg-gold text-primary-foreground font-medium shadow-md shadow-gold/10"
@@ -685,13 +732,18 @@ function AdminDashboard() {
             abandonedCartsLoading={abandonedCartsLoading}
             shippoSettings={shippoSettings}
             shippoSettingsLoading={shippoSettingsLoading}
-            onNavigateTab={setActiveTab}
+            onNavigateTab={selectTab}
             staffList={staffList}
             staffLoading={staffLoading}
             auditLog={auditLog}
             canViewAudit={isFullAdmin || myPermissions.includes("audit.view")}
             intakes={intakes}
             intakesLoading={intakesLoading}
+            consignmentOverview={consignmentOverview}
+            consignmentLoading={consignmentLoading}
+            canManageConsignmentSettings={
+              isFullAdmin || myPermissions.includes("settings.manage")
+            }
             lowStockThreshold={lowStockThreshold}
             shifts={shifts}
             shiftsLoading={shiftsLoading}
@@ -733,6 +785,9 @@ function AdminTabContent({
   canViewAudit,
   intakes,
   intakesLoading,
+  consignmentOverview,
+  consignmentLoading,
+  canManageConsignmentSettings,
   lowStockThreshold,
   shifts,
   shiftsLoading,
@@ -767,6 +822,9 @@ function AdminTabContent({
   canViewAudit: boolean;
   intakes: any;
   intakesLoading: boolean;
+  consignmentOverview: any;
+  consignmentLoading: boolean;
+  canManageConsignmentSettings: boolean;
   lowStockThreshold: number;
   shifts: any;
   shiftsLoading: boolean;
@@ -899,6 +957,17 @@ function AdminTabContent({
         </div>
       ) : (
         <IntakeManagement intakes={intakes ?? []} />
+      );
+    }
+    case "consignment": {
+      return consignmentLoading && !consignmentOverview ? (
+        <div className="flex justify-center items-center py-12">
+          <Loader2 className="h-8 w-8 text-gold animate-spin" />
+        </div>
+      ) : (
+        <ConsignmentManagement
+          canManageSettings={canManageConsignmentSettings}
+        />
       );
     }
     default: {
