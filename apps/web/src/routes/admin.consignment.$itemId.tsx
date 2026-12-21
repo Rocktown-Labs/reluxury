@@ -601,8 +601,8 @@ function AdminConsignmentItemDetail() {
                     {settings.payoutTiming
                       ? payoutTimingLabel(settings.payoutTiming)
                       : "payout timing not set"}
-                    . Both are left unset for Tim to decide; entering them here
-                    locks this item's terms permanently.
+                    . Both are left unset for the owner to decide; entering them
+                    here locks this item's terms permanently.
                   </p>
                   <div className="grid gap-3 sm:grid-cols-3">
                     <div className="space-y-2">

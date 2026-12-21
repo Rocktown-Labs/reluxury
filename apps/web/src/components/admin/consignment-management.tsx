@@ -513,9 +513,9 @@ export default function ConsignmentManagement({
             </h3>
           </div>
           <p className="text-xs text-muted-foreground">
-            Defaults start unset so Tim can choose the store commission and
-            payout timing later. Changing defaults never rewrites agreed item
-            terms.
+            Defaults start unset so the owner can choose the store commission
+            and payout timing later. Changing defaults never rewrites agreed
+            item terms.
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
