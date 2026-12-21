@@ -1,4 +1,4 @@
-import { consignmentItems, products } from "@reluxury/db/schema";
+import { consignmentItems } from "@reluxury/db/schema";
 import { eq, sql } from "drizzle-orm";
 
 import { canSellConsignmentOnline } from "@/lib/consignment";
@@ -10,7 +10,7 @@ import type { AppDb } from "@/lib/db";
  * agreed terms. In-store sales move the record out of "listed", so the product
  * disappears from the storefront immediately even without a POS.
  */
-export const consignmentOnlineFilter = sql`not exists (select 1 from ${consignmentItems} where ${consignmentItems.productId} = ${products.id} and (${consignmentItems.status} <> 'listed' or (${consignmentItems.ownershipMode} = 'consignment' and (${consignmentItems.termsStatus} <> 'agreed' or ${consignmentItems.commissionPercent} is null or ${consignmentItems.commissionPercent} < 0 or ${consignmentItems.commissionPercent} > 100 or ${consignmentItems.payoutTiming} is null or trim(${consignmentItems.payoutTiming}) = ''))))`;
+export const consignmentOnlineFilter = sql`not exists (select 1 from consignment_items where consignment_items.product_id = products.id and (consignment_items.status <> 'listed' or (consignment_items.ownership_mode = 'consignment' and (consignment_items.terms_status <> 'agreed' or consignment_items.commission_percent is null or consignment_items.commission_percent < 0 or consignment_items.commission_percent > 100 or consignment_items.payout_timing is null or trim(consignment_items.payout_timing) = ''))))`;
 
 type LinkedConsignmentItem = typeof consignmentItems.$inferSelect;
 
