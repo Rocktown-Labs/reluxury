@@ -145,21 +145,17 @@ function getCartWeightOz(
   return Math.max(totalWeight, DEFAULT_ITEM_WEIGHT_OZ);
 }
 
-async function releaseConsignmentClaims(
-  db: AppDb,
-  orderId: string,
-  itemIds: string[]
-) {
+async function releaseConsignmentClaims(db: AppDb, itemIds: string[]) {
   if (itemIds.length === 0) {
     return;
   }
   await db
     .update(consignmentItems)
-    .set({ soldOrderId: null, status: "listed" })
+    .set({ status: "listed" })
     .where(
       and(
         inArray(consignmentItems.id, itemIds),
-        eq(consignmentItems.soldOrderId, orderId)
+        eq(consignmentItems.status, "sold_online")
       )
     );
 }
@@ -283,6 +279,8 @@ export const createOrder = createServerFn({ method: "POST" })
 
     // Claim each linked listed consignment item atomically before the order is
     // committed so concurrent orders or in-store sales cannot double-sell it.
+    // The order id is linked later in the same batch as the order insert so the
+    // foreign key is satisfied when D1 enforces it immediately.
     const claimedConsignmentIds: string[] = [];
     for (const linkedItem of linkedItems) {
       if (linkedItem.status !== "listed") {
@@ -290,7 +288,7 @@ export const createOrder = createServerFn({ method: "POST" })
       }
       const claimed = await db
         .update(consignmentItems)
-        .set({ soldOrderId: orderId, status: "sold_online" })
+        .set({ status: "sold_online" })
         .where(
           and(
             eq(consignmentItems.id, linkedItem.id),
@@ -299,7 +297,7 @@ export const createOrder = createServerFn({ method: "POST" })
         )
         .returning({ id: consignmentItems.id });
       if (claimed.length === 0) {
-        await releaseConsignmentClaims(db, orderId, claimedConsignmentIds);
+        await releaseConsignmentClaims(db, claimedConsignmentIds);
         const title =
           cart.find((line) => line.productId === linkedItem.productId)?.product
             .title ?? "Item";
@@ -415,6 +413,19 @@ export const createOrder = createServerFn({ method: "POST" })
         );
       }
     }
+    for (const consignmentId of claimedConsignmentIds) {
+      writes.push(
+        db
+          .update(consignmentItems)
+          .set({ soldOrderId: orderId })
+          .where(
+            and(
+              eq(consignmentItems.id, consignmentId),
+              eq(consignmentItems.status, "sold_online")
+            )
+          )
+      );
+    }
     try {
       await database.batch([insertOrder, ...writes]);
     } catch (error) {
@@ -422,7 +433,7 @@ export const createOrder = createServerFn({ method: "POST" })
       if (committed) {
         return { orderId, orderNumber: committed.orderNumber };
       }
-      await releaseConsignmentClaims(db, orderId, claimedConsignmentIds);
+      await releaseConsignmentClaims(db, claimedConsignmentIds);
       throw error;
     }
     const itemsForEmail = cart.map((item) => ({

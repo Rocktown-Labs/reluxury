@@ -531,10 +531,11 @@ export const adminConvertQuickIntakeDraftToItem = createServerFn({
     const actorUserId = context.session?.user.id ?? null;
     const workflow = initialWorkflowState(draft.ownershipMode);
     // Atomically claim the draft so concurrent convert clicks cannot create
-    // duplicate consignment items.
+    // duplicate consignment items. The linked item id is written after the
+    // item row exists because D1 enforces the foreign key immediately.
     const claimed = await db
       .update(quickIntakeDrafts)
-      .set({ consignmentItemId: itemId, status: "converted" })
+      .set({ status: "converted" })
       .where(
         and(
           eq(quickIntakeDrafts.id, draft.id),
@@ -567,14 +568,28 @@ export const adminConvertQuickIntakeDraftToItem = createServerFn({
         termsStatus: workflow.termsStatus,
         title: draft.title,
       });
+      const linked = await db
+        .update(quickIntakeDrafts)
+        .set({ consignmentItemId: itemId })
+        .where(
+          and(
+            eq(quickIntakeDrafts.id, draft.id),
+            eq(quickIntakeDrafts.status, "converted")
+          )
+        )
+        .returning({ id: quickIntakeDrafts.id });
+      if (linked.length === 0) {
+        throw new Error("Could not link the converted draft to its item");
+      }
     } catch (error) {
+      await db.delete(consignmentItems).where(eq(consignmentItems.id, itemId));
       await db
         .update(quickIntakeDrafts)
         .set({ consignmentItemId: null, status: "draft" })
         .where(
           and(
             eq(quickIntakeDrafts.id, draft.id),
-            eq(quickIntakeDrafts.consignmentItemId, itemId)
+            eq(quickIntakeDrafts.status, "converted")
           )
         );
       throw error;
