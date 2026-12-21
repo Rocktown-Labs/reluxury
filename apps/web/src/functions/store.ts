@@ -9,6 +9,7 @@ import {
 } from "@reluxury/db/schema";
 import { createServerFn } from "@tanstack/react-start";
 import {
+  getTableColumns,
   eq,
   desc,
   and,
@@ -271,42 +272,25 @@ export const getAvailableSizes = createServerFn({ method: "GET" }).handler(
   }
 );
 
-export const getEvents = createServerFn({ method: "GET" }).handler(async () => {
-  const db = createDb();
-  return db.query.events.findMany({
-    orderBy: [asc(events.startDate)],
-    where: eq(events.isActive, true),
-  });
-});
-
+const publicEvents = () =>
+  requireDb(createDb())
+    .select({
+      ...getTableColumns(events),
+      remaining: sql<
+        number | null
+      >`case when ${events.capacity} is null then null else max(0, ${events.capacity} - (select coalesce(sum(${eventRegistrations.seats}),0) from ${eventRegistrations} where ${eventRegistrations.eventId}="events"."id" and ${eventRegistrations.status}<>'cancelled')) end`,
+    })
+    .from(events);
+export const getEvents = createServerFn({ method: "GET" }).handler(async () =>
+  publicEvents().where(eq(events.isActive, true)).orderBy(asc(events.startDate))
+);
 export const getEventBySlug = createServerFn({ method: "GET" })
   .inputValidator(z.string())
   .handler(async ({ data: slug }) => {
-    const db = requireDb(createDb());
-    const event = await db.query.events.findFirst({
-      where: and(eq(events.slug, slug), eq(events.isActive, true)),
-    });
-    if (!event) {
-      return;
-    }
-    const [usage] = await db
-      .select({
-        booked: sql<number>`coalesce(sum(${eventRegistrations.seats}),0)`,
-      })
-      .from(eventRegistrations)
-      .where(
-        and(
-          eq(eventRegistrations.eventId, event.id),
-          sql`${eventRegistrations.status} <> 'cancelled'`
-        )
-      );
-    return {
-      ...event,
-      remaining:
-        event.capacity === null
-          ? null
-          : Math.max(0, event.capacity - (usage?.booked ?? 0)),
-    };
+    const [event] = await publicEvents()
+      .where(and(eq(events.slug, slug), eq(events.isActive, true)))
+      .limit(1);
+    return event;
   });
 
 export const getPromotions = createServerFn({ method: "GET" })

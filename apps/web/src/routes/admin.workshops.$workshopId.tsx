@@ -23,6 +23,7 @@ import {
 
 import { adminEventByIdQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
+import { reservedSeats } from "@/lib/workshops";
 
 export const Route = createFileRoute("/admin/workshops/$workshopId")({
   component: AdminWorkshopDetailComponent,
@@ -59,11 +60,7 @@ function AdminWorkshopDetailComponent() {
     );
   }
 
-  const attendeesCount = event.registrations.reduce(
-    (total: number, reg: { status: string; seats: number }) =>
-      total + (reg.status === "cancelled" ? 0 : reg.seats),
-    0
-  );
+  const attendeesCount = reservedSeats(event.registrations);
   const capacityPercent = event.capacity
     ? (attendeesCount / event.capacity) * 100
     : 0;
@@ -172,7 +169,7 @@ function AdminWorkshopDetailComponent() {
               {attendeesCount})
             </h2>
 
-            {attendeesCount === 0 ? (
+            {event.registrations.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground space-y-2 border border-dashed border-gold/10 rounded-lg">
                 <AlertCircle className="h-8 w-8 text-gold/30 mx-auto" />
                 <p className="text-sm">

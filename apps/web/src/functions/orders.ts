@@ -31,7 +31,7 @@ import type { ShippoRate } from "@/lib/shippo";
 import { authMiddleware } from "@/middleware/auth";
 
 const orderInputSchema = z.object({
-  checkoutKey: z.string().uuid(),
+  checkoutKey: z.uuid(),
   deliveryMethod: z.enum(["pickup", "shipping"]),
   email: z.email("Enter a valid email address"),
   guestItems: z
@@ -293,12 +293,15 @@ export const createOrder = createServerFn({ method: "POST" })
       );
 
       const remaining = item.product.quantity - item.quantity;
-      writes.push(
-        db
-          .update(products)
-          .set({ quantity: sql`${products.quantity} - ${item.quantity}` })
-          .where(eq(products.id, item.productId))
-      );
+      // Registration triggers maintain the workshop product on every booking path.
+      if (item.product.categoryId !== "cat-workshops") {
+        writes.push(
+          db
+            .update(products)
+            .set({ quantity: sql`${products.quantity} - ${item.quantity}` })
+            .where(eq(products.id, item.productId))
+        );
+      }
       if (
         isNewlyLowStock(
           item.product.quantity,

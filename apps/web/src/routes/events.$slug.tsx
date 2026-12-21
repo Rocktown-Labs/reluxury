@@ -133,7 +133,7 @@ function EventDetailComponent() {
                 <span>{displayLocation}</span>
               </div>
             )}
-            {event.remaining !== null && (
+            {Boolean(event.remaining) && (
               <div className="flex items-center gap-1.5">
                 <Users className="h-4 w-4 text-gold" />
                 <span>{event.remaining} spots available</span>

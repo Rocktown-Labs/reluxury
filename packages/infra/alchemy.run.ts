@@ -1,5 +1,5 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
 import { Stack } from "alchemy/Stack";
 import { config } from "dotenv";
 import * as Config from "effect/Config";
@@ -41,7 +41,7 @@ export const Web = Cloudflare.Website.Vite(
     // cookies and origin checks work on the preview hostname.
     // PR previews get a first-party subdomain (pr-<n>.reluxury.shop) so
     // OAuth callbacks and cookies behave like production.
-    let baseUrl: string;
+    let baseUrl: string | typeof Cloudflare.Worker.URL;
     if (isProd) {
       baseUrl = `https://${PROD_DOMAIN}`;
     } else if (isPreview) {
@@ -67,8 +67,7 @@ export const Web = Cloudflare.Website.Vite(
         ADMIN_EMAILS: process.env.ADMIN_EMAILS ?? "admin@reluxury.shop",
         BETTER_AUTH_SECRET: Config.Redacted("BETTER_AUTH_SECRET"),
         BETTER_AUTH_URL: baseUrl,
-        CORS_ORIGIN:
-          isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,
+        CORS_ORIGIN: isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,
         DB: Database,
         GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
         GOOGLE_CLIENT_SECRET: Config.Redacted("GOOGLE_CLIENT_SECRET").pipe(

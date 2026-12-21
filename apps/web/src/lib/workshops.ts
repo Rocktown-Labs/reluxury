@@ -31,3 +31,12 @@ export const isUpcomingWorkshop = (value: DateInput): boolean => {
   ).getTime();
   return workshopTime >= todayStart;
 };
+
+export function reservedSeats(
+  registrations: { status: string; seats: number }[] = []
+) {
+  return registrations.reduce(
+    (total, reg) => total + (reg.status === "cancelled" ? 0 : reg.seats),
+    0
+  );
+}

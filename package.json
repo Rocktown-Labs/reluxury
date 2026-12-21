@@ -16,7 +16,7 @@
       "libsql": "0.5.22",
       "better-auth": "1.6.9",
       "@types/react-dom": "^19.2.3",
-      "alchemy": "^2.0.0-beta.79"
+      "alchemy": "2.0.0-beta.88"
     }
   },
   "type": "module",
