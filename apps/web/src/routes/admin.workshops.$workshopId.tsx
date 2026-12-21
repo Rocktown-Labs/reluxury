@@ -59,7 +59,11 @@ function AdminWorkshopDetailComponent() {
     );
   }
 
-  const attendeesCount = event.registrations?.length ?? 0;
+  const attendeesCount = event.registrations.reduce(
+    (total: number, reg: { status: string; seats: number }) =>
+      total + (reg.status === "cancelled" ? 0 : reg.seats),
+    0
+  );
   const capacityPercent = event.capacity
     ? (attendeesCount / event.capacity) * 100
     : 0;
@@ -199,7 +203,7 @@ function AdminWorkshopDetailComponent() {
                         <div className="w-8 h-8 rounded-full bg-gold/10 border border-gold/20 flex items-center justify-center font-semibold text-gold text-xs font-display">
                           {reg.user.name.slice(0, 2).toUpperCase()}
                         </div>
-                        {reg.user.name}
+                        {reg.user.name} ({reg.seats})
                       </TableCell>
                       <TableCell className="text-muted-foreground text-xs">
                         {reg.user.email}

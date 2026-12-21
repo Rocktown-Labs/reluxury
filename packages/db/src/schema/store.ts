@@ -301,6 +301,7 @@ export const eventRegistrations = sqliteTable(
     })
       .default("pending")
       .notNull(),
+    seats: integer("seats").notNull().default(1),
     status: text("status", {
       enum: ["registered", "attended", "cancelled", "no_show"],
     })

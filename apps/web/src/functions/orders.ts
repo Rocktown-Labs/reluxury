@@ -15,7 +15,7 @@ import {
   workshopConfirmHtml,
 } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
-import { eq, desc, and } from "drizzle-orm";
+import { eq, desc, and, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { notifyAdmin } from "@/lib/admin-notify";
@@ -31,13 +31,14 @@ import type { ShippoRate } from "@/lib/shippo";
 import { authMiddleware } from "@/middleware/auth";
 
 const orderInputSchema = z.object({
+  checkoutKey: z.string().uuid(),
   deliveryMethod: z.enum(["pickup", "shipping"]),
   email: z.email("Enter a valid email address"),
   guestItems: z
     .array(
       z.object({
         productId: z.string(),
-        quantity: z.number().min(1),
+        quantity: z.number().int().min(1),
         size: z.string().nullable().optional(),
       })
     )
@@ -85,6 +86,7 @@ async function getCheckoutCart(
 ) {
   const database: AppDb = db as AppDb;
   const cart: {
+    cartId?: string;
     productId: string;
     quantity: number;
     size: string | null;
@@ -97,6 +99,7 @@ async function getCheckoutCart(
       with: { product: true },
     });
     return dbCart.map((item) => ({
+      cartId: item.id,
       product: item.product,
       productId: item.productId,
       quantity: item.quantity,
@@ -185,12 +188,38 @@ export const createOrder = createServerFn({ method: "POST" })
   .inputValidator(orderInputSchema)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    const db = requireDb(createDb());
+    const database = createDb();
+    if (!database) {
+      throw new Error("Database unavailable");
+    }
+    const db = requireDb(database);
     const userId = context.session?.user.id ?? null;
 
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(
+        JSON.stringify([userId, data.email, data.checkoutKey])
+      )
+    );
+    const orderId = Array.from(new Uint8Array(digest), (n) =>
+      n.toString(16).padStart(2, "0")
+    ).join("");
+    const lookup = () =>
+      db.query.orders.findFirst({
+        columns: { orderNumber: true },
+        where: eq(orders.id, orderId),
+      });
+    const prior = await lookup();
+    if (prior) {
+      return { orderId, orderNumber: prior.orderNumber };
+    }
     const cart = await getCheckoutCart(db, userId, data.guestItems);
 
     if (cart.length === 0) {
+      const completed = await lookup();
+      if (completed) {
+        return { orderId, orderNumber: completed.orderNumber };
+      }
       throw new Error("Cart is empty");
     }
 
@@ -214,11 +243,11 @@ export const createOrder = createServerFn({ method: "POST" })
         : 0;
     const total = subtotal + shippingCost;
 
-    const orderNumber = `RLX-${Date.now().toString(36).toUpperCase()}`;
-    const orderId = crypto.randomUUID();
+    const orderNumber = `RLX-${orderId.slice(0, 16).toUpperCase()}`;
+
     const lowStockAlerts: { quantity: number; title: string }[] = [];
 
-    await db.insert(orders).values({
+    const insertOrder = db.insert(orders).values({
       carrier: data.selectedShippingRate?.provider ?? null,
       deliveryMethod: data.deliveryMethod,
       email: data.email,
@@ -244,23 +273,32 @@ export const createOrder = createServerFn({ method: "POST" })
       userId,
     });
 
+    const writes = [];
     for (const item of cart) {
+      if (!Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+        throw new Error("Invalid quantity");
+      }
       const price = item.product.salePrice ?? item.product.price;
-      await db.insert(orderItems).values({
-        id: crypto.randomUUID(),
-        orderId,
-        price,
-        productId: item.productId,
-        quantity: item.quantity,
-        size: item.size,
-        title: item.product.title,
-      });
+      // The same persisted cart line can only be consumed once across tabs.
+      writes.push(
+        db.insert(orderItems).values({
+          id: item.cartId ?? crypto.randomUUID(),
+          orderId,
+          price,
+          productId: item.productId,
+          quantity: item.quantity,
+          size: item.size,
+          title: item.product.title,
+        })
+      );
 
       const remaining = item.product.quantity - item.quantity;
-      await db
-        .update(products)
-        .set({ quantity: remaining })
-        .where(eq(products.id, item.productId));
+      writes.push(
+        db
+          .update(products)
+          .set({ quantity: sql`${products.quantity} - ${item.quantity}` })
+          .where(eq(products.id, item.productId))
+      );
       if (
         isNewlyLowStock(
           item.product.quantity,
@@ -276,42 +314,42 @@ export const createOrder = createServerFn({ method: "POST" })
 
       // If it is a workshop product, automatically register the user for it
       if (item.product.categoryId === "cat-workshops" && userId) {
-        const existingReg = await db.query.eventRegistrations.findFirst({
-          where: and(
-            eq(eventRegistrations.eventId, item.productId),
-            eq(eventRegistrations.userId, userId)
-          ),
-        });
-
-        if (existingReg) {
-          await db
-            .update(eventRegistrations)
-            .set({ paymentStatus: "paid" })
-            .where(eq(eventRegistrations.id, existingReg.id));
-        } else {
-          await db.insert(eventRegistrations).values({
+        writes.push(
+          db.insert(eventRegistrations).values({
             eventId: item.productId,
             id: crypto.randomUUID(),
             paymentStatus: "paid",
+            seats: item.quantity,
             status: "registered",
             userId,
-          });
-        }
+          })
+        );
+      }
+      if (userId && item.cartId) {
+        writes.push(
+          db
+            .delete(cartItems)
+            .where(
+              and(eq(cartItems.userId, userId), eq(cartItems.id, item.cartId))
+            )
+        );
       }
     }
-
-    // Clear DB cart for logged-in users
-    if (userId) {
-      await db.delete(cartItems).where(eq(cartItems.userId, userId));
-    }
-
-    // Transactional emails (non-blocking — order succeeds even if email fails)
     try {
-      const itemsForEmail = cart.map((item) => ({
-        price: item.product.salePrice ?? item.product.price,
-        quantity: item.quantity,
-        title: item.product.title,
-      }));
+      await database.batch([insertOrder, ...writes]);
+    } catch (error) {
+      const committed = await lookup();
+      if (committed) {
+        return { orderId, orderNumber: committed.orderNumber };
+      }
+      throw error;
+    }
+    const itemsForEmail = cart.map((item) => ({
+      price: item.product.salePrice ?? item.product.price,
+      quantity: item.quantity,
+      title: item.product.title,
+    }));
+    try {
       const business = await readBusinessContact();
       await sendViaResend({
         apiKey: env.RESEND_API_KEY ?? "",
@@ -350,18 +388,21 @@ export const createOrder = createServerFn({ method: "POST" })
       console.error("Transactional email failed", error);
     }
 
-    await notifyAdmin(
-      `New order ${orderNumber} — $${total.toFixed(2)}`,
-      `<div style="font-family:sans-serif"><h2>New order ${orderNumber}</h2><p>${data.name} (${data.email}) placed a ${data.deliveryMethod} order totaling $${total.toFixed(2)}.</p><p>${itemsForEmail.map((i) => `${i.quantity} × ${i.title}`).join("<br/>")}</p></div>`
-    );
-
-    if (lowStockAlerts.length > 0) {
+    try {
       await notifyAdmin(
-        `Low stock alert — ${lowStockAlerts.length} product(s)`,
-        `<div style="font-family:sans-serif"><h2>Low stock after order ${orderNumber}</h2><p>${lowStockAlerts.map((alert) => `${alert.title}: ${alert.quantity} left`).join("<br/>")}</p></div>`
+        `New order ${orderNumber} — $${total.toFixed(2)}`,
+        `<div style="font-family:sans-serif"><h2>New order ${orderNumber}</h2><p>${data.name} (${data.email}) placed a ${data.deliveryMethod} order totaling $${total.toFixed(2)}.</p><p>${itemsForEmail.map((i) => `${i.quantity} × ${i.title}`).join("<br/>")}</p></div>`
       );
-    }
 
+      if (lowStockAlerts.length > 0) {
+        await notifyAdmin(
+          `Low stock alert — ${lowStockAlerts.length} product(s)`,
+          `<div style="font-family:sans-serif"><h2>Low stock after order ${orderNumber}</h2><p>${lowStockAlerts.map((alert) => `${alert.title}: ${alert.quantity} left`).join("<br/>")}</p></div>`
+        );
+      }
+    } catch (error) {
+      console.error("Admin notification failed", error);
+    }
     return { orderId, orderNumber };
   });
 
@@ -390,7 +431,10 @@ export const getOrderById = createServerFn({ method: "GET" })
     }
     const db = createDb();
     return db.query.orders.findFirst({
-      where: eq(orders.id, orderId),
+      where: and(
+        eq(orders.id, orderId),
+        eq(orders.userId, context.session.user.id)
+      ),
       with: {
         items: true,
       },

@@ -1,5 +1,6 @@
 import { createDb, readBusinessContact } from "@reluxury/db";
 import {
+  eventRegistrations,
   categories,
   events,
   productImages,
@@ -24,6 +25,8 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
+
+import { requireDb } from "@/lib/db";
 
 export const WORKSHOP_PRODUCT_CATEGORY_ID = "cat-workshops";
 
@@ -279,10 +282,31 @@ export const getEvents = createServerFn({ method: "GET" }).handler(async () => {
 export const getEventBySlug = createServerFn({ method: "GET" })
   .inputValidator(z.string())
   .handler(async ({ data: slug }) => {
-    const db = createDb();
-    return db.query.events.findFirst({
+    const db = requireDb(createDb());
+    const event = await db.query.events.findFirst({
       where: and(eq(events.slug, slug), eq(events.isActive, true)),
     });
+    if (!event) {
+      return;
+    }
+    const [usage] = await db
+      .select({
+        booked: sql<number>`coalesce(sum(${eventRegistrations.seats}),0)`,
+      })
+      .from(eventRegistrations)
+      .where(
+        and(
+          eq(eventRegistrations.eventId, event.id),
+          sql`${eventRegistrations.status} <> 'cancelled'`
+        )
+      );
+    return {
+      ...event,
+      remaining:
+        event.capacity === null
+          ? null
+          : Math.max(0, event.capacity - (usage?.booked ?? 0)),
+    };
   });
 
 export const getPromotions = createServerFn({ method: "GET" })

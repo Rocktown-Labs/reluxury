@@ -133,10 +133,10 @@ function EventDetailComponent() {
                 <span>{displayLocation}</span>
               </div>
             )}
-            {event.capacity && (
+            {event.remaining !== null && (
               <div className="flex items-center gap-1.5">
                 <Users className="h-4 w-4 text-gold" />
-                <span>{event.capacity} spots available</span>
+                <span>{event.remaining} spots available</span>
               </div>
             )}
           </div>
@@ -188,10 +188,10 @@ function EventDetailComponent() {
               {isUpcoming ? (
                 <Button
                   className="w-full bg-gold text-primary-foreground hover:bg-gold-dark"
-                  disabled={isAdding}
+                  disabled={isAdding || event.remaining === 0}
                   onClick={handleAddToCart}
                 >
-                  {registerButtonText}
+                  {event.remaining === 0 ? "Sold out" : registerButtonText}
                 </Button>
               ) : (
                 <Button disabled className="w-full" variant="outline">

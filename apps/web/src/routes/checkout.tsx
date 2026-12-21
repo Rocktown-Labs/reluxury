@@ -7,24 +7,24 @@ import {
   RadioGroupItem,
 } from "@reluxury/ui/components/radio-group";
 import { Separator } from "@reluxury/ui/components/separator";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, MapPin, Truck, CreditCard } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import AddressAutocomplete from "@/components/address-autocomplete";
+import RequiredMark from "@/components/required-mark";
+import { validateConsignmentAddress } from "@/functions/address";
 import { getCart } from "@/functions/cart";
 import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
 import { getProductsByIds } from "@/functions/store";
 import { authClient } from "@/lib/auth-client";
 import { getGuestCart, clearGuestCart } from "@/lib/guest-cart";
 import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
-import { queryClient } from "@/lib/query-client";
-import AddressAutocomplete from "@/components/address-autocomplete";
-import RequiredMark from "@/components/required-mark";
-import { validateConsignmentAddress } from "@/functions/address";
 import { footerContactQueryOptions } from "@/lib/queries";
+import { queryClient } from "@/lib/query-client";
 import type { ShippoRate } from "@/lib/shippo";
 
 export const Route = createFileRoute("/checkout")({
@@ -59,6 +59,7 @@ function CheckoutComponent() {
   const [deliveryMethod, setDeliveryMethod] = useState<"pickup" | "shipping">(
     "pickup"
   );
+  const [checkoutKey] = useState(() => crypto.randomUUID());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
@@ -166,14 +167,11 @@ function CheckoutComponent() {
         state: formData.state,
         zip: formData.zip,
       });
-    if (
-      !formData.name ||
-      !formData.email ||
-      !address.success
-    ) {
+    if (!formData.name || !formData.email || !address.success) {
       toast.error(
         address.success === false
-          ? (address.error.issues[0]?.message ?? "Complete the shipping address to see delivery rates")
+          ? (address.error.issues[0]?.message ??
+              "Complete the shipping address to see delivery rates")
           : "Complete the shipping address to see delivery rates"
       );
       return;
@@ -226,7 +224,9 @@ function CheckoutComponent() {
         phone: formData.phone || undefined,
       });
     if (!contactInfo.success) {
-      toast.error(contactInfo.error.issues[0]?.message ?? "Check your contact info");
+      toast.error(
+        contactInfo.error.issues[0]?.message ?? "Check your contact info"
+      );
       return;
     }
     // Workshop seats are tied to an account — guests must sign in first
@@ -256,7 +256,10 @@ function CheckoutComponent() {
           zip: formData.zip,
         });
       if (!address.success) {
-        toast.error(address.error.issues[0]?.message ?? "Please fill in your shipping address");
+        toast.error(
+          address.error.issues[0]?.message ??
+            "Please fill in your shipping address"
+        );
         return;
       }
       const validation = await validateConsignmentAddress({
@@ -277,6 +280,7 @@ function CheckoutComponent() {
       return;
     }
 
+    let committed = false;
     setIsSubmitting(true);
     try {
       const payload: {
@@ -333,7 +337,8 @@ function CheckoutComponent() {
         }));
       }
 
-      const result = await createOrder({ data: payload });
+      const result = await createOrder({ data: { ...payload, checkoutKey } });
+      committed = true;
       setOrderNumber(result.orderNumber);
       setOrderComplete(true);
 
@@ -344,7 +349,11 @@ function CheckoutComponent() {
       await queryClient.invalidateQueries({ queryKey: ["admin"] });
       await router.invalidate({ sync: true });
     } catch {
-      toast.error("Failed to place order");
+      toast.error(
+        committed
+          ? "Order confirmed. Refresh to update your cart."
+          : "Could not confirm your order. Check availability or retry."
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -426,7 +435,9 @@ function CheckoutComponent() {
             </h2>
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="name">Full Name <RequiredMark /></Label>
+                <Label htmlFor="name">
+                  Full Name <RequiredMark />
+                </Label>
                 <Input
                   id="name"
                   value={formData.name}
@@ -438,7 +449,9 @@ function CheckoutComponent() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="email">Email <RequiredMark /></Label>
+                <Label htmlFor="email">
+                  Email <RequiredMark />
+                </Label>
                 <Input
                   id="email"
                   type="email"
@@ -555,7 +568,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2 sm:col-span-2">
-                  <Label htmlFor="address">Street Address <RequiredMark /></Label>
+                  <Label htmlFor="address">
+                    Street Address <RequiredMark />
+                  </Label>
                   <Input
                     id="address"
                     autoComplete="street-address"
@@ -571,7 +586,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="city">City <RequiredMark /></Label>
+                  <Label htmlFor="city">
+                    City <RequiredMark />
+                  </Label>
                   <Input
                     id="city"
                     value={formData.city}
@@ -584,7 +601,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="state">State <RequiredMark /></Label>
+                  <Label htmlFor="state">
+                    State <RequiredMark />
+                  </Label>
                   <Input
                     id="state"
                     autoComplete="address-level1"
@@ -605,7 +624,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="zip">ZIP Code <RequiredMark /></Label>
+                  <Label htmlFor="zip">
+                    ZIP Code <RequiredMark />
+                  </Label>
                   <Input
                     id="zip"
                     autoComplete="postal-code"
