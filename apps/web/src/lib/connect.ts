@@ -7,7 +7,10 @@ import {
 } from "@reluxury/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import { parseRequirementsList } from "./connect-shared";
+import {
+  CONNECT_MANUAL_REVIEW_MARKER,
+  parseRequirementsList,
+} from "./connect-shared";
 import { previewConsignmentSplit } from "./consignment";
 import type { AppDb } from "./db";
 import type { StripeConnectAccount, StripeTransfer } from "./stripe";
@@ -23,8 +26,6 @@ export function normalizeSellerEmail(
   const normalized = email?.trim().toLowerCase() ?? "";
   return normalized.length > 0 ? normalized : null;
 }
-
-export { parseRequirementsList as parseRequirementsDue } from "./connect-shared";
 
 export interface StripeAccountState {
   chargesEnabled: boolean;
@@ -304,7 +305,16 @@ export interface ConsignmentPayoutItem {
  * `sourceKey` so repeated payment webhooks or admin refreshes never duplicate
  * a seller payout.
  */
-export async function recordConsignmentPayout(
+export interface PreparedConsignmentPayout {
+  existing: ConnectPayoutRow | null;
+  value: typeof connectPayouts.$inferInsert | null;
+}
+
+/**
+ * Compute a consignment payout obligation (or find the existing deduped row)
+ * without writing it, so callers can include the insert in an atomic batch.
+ */
+export async function prepareConsignmentPayout(
   db: AppDb,
   input: {
     item: ConsignmentPayoutItem;
@@ -312,10 +322,10 @@ export async function recordConsignmentPayout(
     saleAmount: number;
     source: "online_order" | "in_store_sale";
   }
-): Promise<ConnectPayoutRow | null> {
+): Promise<PreparedConsignmentPayout> {
   const { item } = input;
   if (item.ownershipMode !== "consignment" || item.termsStatus !== "agreed") {
-    return null;
+    return { existing: null, value: null };
   }
   const preview = previewConsignmentSplit({
     commissionPercent: item.commissionPercent,
@@ -327,7 +337,7 @@ export async function recordConsignmentPayout(
     preview.sellerPayout === null ||
     preview.sellerPayout <= 0
   ) {
-    return null;
+    return { existing: null, value: null };
   }
   if (input.source === "online_order" && !input.orderId) {
     throw new Error("Online consignment payouts require an order id");
@@ -339,7 +349,19 @@ export async function recordConsignmentPayout(
   const sellerCents = Math.round(preview.sellerPayout * 100);
   const commissionCents = Math.round((preview.storeCommission ?? 0) * 100);
   if (sellerCents <= 0) {
-    return null;
+    return { existing: null, value: null };
+  }
+  const saleAmountCents = Math.round(input.saleAmount * 100);
+  const existing = await db.query.connectPayouts.findFirst({
+    where: eq(connectPayouts.sourceKey, sourceKey),
+  });
+  if (existing) {
+    if (existing.saleAmountCents !== saleAmountCents) {
+      throw new Error(
+        "A payout obligation already exists for this sale with a different amount. Reconcile the existing payout before retrying."
+      );
+    }
+    return { existing, value: null };
   }
   const email = normalizeSellerEmail(item.sellerEmail);
   const seller = email
@@ -349,9 +371,9 @@ export async function recordConsignmentPayout(
     : undefined;
   const ready = sellerPayoutsReady(seller);
   const id = crypto.randomUUID();
-  const inserted = await db
-    .insert(connectPayouts)
-    .values({
+  return {
+    existing: null,
+    value: {
       amountCents: sellerCents,
       commissionAmountCents: commissionCents,
       consignmentItemId: item.id,
@@ -360,7 +382,7 @@ export async function recordConsignmentPayout(
       orderId: input.orderId ?? null,
       originalAmountCents: sellerCents,
       originalCommissionCents: commissionCents,
-      saleAmountCents: Math.round(input.saleAmount * 100),
+      saleAmountCents,
       sellerEmail: email,
       sellerId: seller?.id ?? null,
       sellerName: item.sellerName,
@@ -368,7 +390,29 @@ export async function recordConsignmentPayout(
       sourceKey,
       status: ready ? "eligible" : "blocked",
       statusReason: payoutReasonFor(ready, email, seller),
-    })
+    },
+  };
+}
+
+export async function recordConsignmentPayout(
+  db: AppDb,
+  input: {
+    item: ConsignmentPayoutItem;
+    orderId?: string | null;
+    saleAmount: number;
+    source: "online_order" | "in_store_sale";
+  }
+): Promise<ConnectPayoutRow | null> {
+  const plan = await prepareConsignmentPayout(db, input);
+  if (plan.existing) {
+    return plan.existing;
+  }
+  if (!plan.value) {
+    return null;
+  }
+  const inserted = await db
+    .insert(connectPayouts)
+    .values(plan.value)
     .onConflictDoNothing()
     .returning();
   if (inserted[0]) {
@@ -376,7 +420,7 @@ export async function recordConsignmentPayout(
   }
   return (
     (await db.query.connectPayouts.findFirst({
-      where: eq(connectPayouts.sourceKey, sourceKey),
+      where: eq(connectPayouts.sourceKey, plan.value.sourceKey),
     })) ?? null
   );
 }
@@ -656,18 +700,20 @@ export async function syncTransferPayoutFromStripe(
         updatedAt: new Date(),
       })
       .where(eq(connectPayouts.id, payout.id));
-  } else if (payout.status !== "paid") {
-    const keepsManualReview =
-      payout.statusReason?.toLowerCase().includes("manual review") ?? false;
+  } else if (
+    payout.status === "eligible" ||
+    payout.status === "processing" ||
+    payout.status === "failed"
+  ) {
     await db
       .update(connectPayouts)
       .set({
         lastError: null,
         paidAt: payout.paidAt ?? new Date(),
         status: "paid",
-        statusReason: keepsManualReview
-          ? payout.statusReason
-          : "Paid in Stripe test mode",
+        // Preserve a concurrent manual-review marker added while the transfer
+        // was in flight so refund discrepancies stay visible.
+        statusReason: sql`CASE WHEN lower(COALESCE(${connectPayouts.statusReason}, '')) LIKE ${`%${CONNECT_MANUAL_REVIEW_MARKER}%`} THEN ${connectPayouts.statusReason} ELSE 'Paid in Stripe test mode' END`,
         stripeTransferId: transfer.id,
         updatedAt: new Date(),
       })

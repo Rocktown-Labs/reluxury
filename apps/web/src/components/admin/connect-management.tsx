@@ -24,6 +24,7 @@ import type { ConnectPayoutRow, ConnectSellerRow } from "@/lib/connect";
 import {
   formatConnectCurrency,
   parseRequirementsList,
+  payoutNeedsManualReview,
 } from "@/lib/connect-shared";
 import { adminConnectOverviewQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
@@ -86,14 +87,14 @@ export default function ConnectManagement() {
         url: result.linkUrl,
       });
       toast.success("Seller onboarding link created (Stripe test mode)");
-      await queryClient.invalidateQueries({
-        queryKey: adminConnectOverviewQueryOptions().queryKey,
-      });
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Onboarding could not start"
       );
     } finally {
+      await queryClient.invalidateQueries({
+        queryKey: adminConnectOverviewQueryOptions().queryKey,
+      });
       endBusy(action);
     }
   };
@@ -107,9 +108,9 @@ export default function ConnectManagement() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Refresh failed");
     } finally {
+      await refetch();
       endBusy(action);
     }
-    await refetch();
   };
 
   const handlePayPayout = async (payoutId: string) => {
@@ -125,14 +126,14 @@ export default function ConnectManagement() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Payout failed");
     } finally {
+      await queryClient.invalidateQueries({
+        queryKey: adminConnectOverviewQueryOptions().queryKey,
+      });
       endBusy(action);
     }
-    await queryClient.invalidateQueries({
-      queryKey: adminConnectOverviewQueryOptions().queryKey,
-    });
   };
 
-  if (isError) {
+  if (isError && !data) {
     return (
       <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-sm text-muted-foreground">
         Seller payouts could not be loaded. You may not have payout permissions.
@@ -310,7 +311,10 @@ export default function ConnectManagement() {
                         )}
                       </TableCell>
                       <TableCell>
-                        <ConnectStatusPill status={seller.onboardingStatus} />
+                        <ConnectStatusPill
+                          kind="seller"
+                          status={seller.onboardingStatus}
+                        />
                         {seller.disabledReason && (
                           <div className="text-[11px] text-destructive mt-1">
                             {seller.disabledReason}
@@ -431,7 +435,7 @@ export default function ConnectManagement() {
                       )}
                     </TableCell>
                     <TableCell className="max-w-[240px]">
-                      <ConnectStatusPill status={payout.status} />
+                      <ConnectStatusPill kind="payout" status={payout.status} />
                       {payout.statusReason && (
                         <div className="text-[11px] text-muted-foreground mt-1">
                           {payout.statusReason}
@@ -451,9 +455,7 @@ export default function ConnectManagement() {
                     <TableCell className="text-right">
                       {(payout.status === "eligible" ||
                         payout.status === "processing") &&
-                        !payout.statusReason
-                          ?.toLowerCase()
-                          .includes("manual review") &&
+                        !payoutNeedsManualReview(payout.statusReason) &&
                         payout.amountCents > 0 && (
                           <Button
                             size="sm"

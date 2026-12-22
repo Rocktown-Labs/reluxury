@@ -2,6 +2,7 @@
 import { createDb } from "@reluxury/db";
 import {
   cartItems,
+  connectPayouts,
   consignmentItems,
   consignmentSettings,
   consignmentTermsSnapshots,
@@ -16,7 +17,7 @@ import { and, desc, eq, isNotNull, ne, notInArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { auditAction } from "@/lib/audit";
-import { recordConsignmentPayoutForInStoreSale } from "@/lib/connect";
+import { prepareConsignmentPayout } from "@/lib/connect";
 import {
   buildTermsSnapshot,
   canMarkInStoreSale,
@@ -1033,29 +1034,45 @@ export const adminMarkConsignmentInStoreSale = createServerFn({
       item,
       salePrice: data.salePrice,
     });
-    // Record the deduped payout obligation before committing the sale, so a
-    // failed ledger write leaves the item retryable instead of losing it.
-    await recordConsignmentPayoutForInStoreSale(db, {
+    // Commit the payout obligation and the sale mutation in one D1 batch so a
+    // failure cannot leave a payable row for an unsold item or sell an item
+    // whose payout obligation was never recorded.
+    const prepared = await prepareConsignmentPayout(db, {
       item,
       saleAmount: data.salePrice,
+      source: "in_store_sale",
     });
-    await db
-      .update(consignmentItems)
-      .set({
-        inStoreSaleAt: new Date(),
-        inStoreSaleBy: actorUserId,
-        inStoreSaleNote: cleanText(data.note),
-        inStoreSalePrice: data.salePrice,
-        status: "sold_in_store",
-      })
-      .where(eq(consignmentItems.id, item.id));
-    if (item.productId) {
-      await db
-        .update(products)
-        .set({ isActive: false, quantity: 0 })
-        .where(eq(products.id, item.productId));
-      await db.delete(cartItems).where(eq(cartItems.productId, item.productId));
+    const statements: unknown[] = [];
+    if (!prepared.existing && prepared.value) {
+      statements.push(
+        db.insert(connectPayouts).values(prepared.value).onConflictDoNothing()
+      );
     }
+    statements.push(
+      db
+        .update(consignmentItems)
+        .set({
+          inStoreSaleAt: new Date(),
+          inStoreSaleBy: actorUserId,
+          inStoreSaleNote: cleanText(data.note),
+          inStoreSalePrice: data.salePrice,
+          status: "sold_in_store",
+        })
+        .where(eq(consignmentItems.id, item.id))
+    );
+    if (item.productId) {
+      statements.push(
+        db
+          .update(products)
+          .set({ isActive: false, quantity: 0 })
+          .where(eq(products.id, item.productId)),
+        db.delete(cartItems).where(eq(cartItems.productId, item.productId))
+      );
+    }
+    const batchDb = db as unknown as {
+      batch: (items: unknown[]) => Promise<unknown[]>;
+    };
+    await batchDb.batch(statements);
     await auditAction({
       action: "consignment.in_store_sale",
       actorUserId,

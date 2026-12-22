@@ -128,7 +128,7 @@ function SellerComponent() {
                   "Sign in with the email your consignment is under."}
               </p>
             </div>
-            <ConnectStatusPill status={sellerStatus} />
+            <ConnectStatusPill kind="seller" status={sellerStatus} />
           </div>
 
           {seller && (
@@ -251,7 +251,10 @@ function SellerComponent() {
                         )}
                       </TableCell>
                       <TableCell className="max-w-[240px]">
-                        <ConnectStatusPill status={payout.status} />
+                        <ConnectStatusPill
+                          kind="payout"
+                          status={payout.status}
+                        />
                         {payout.statusReason && (
                           <div className="mt-1 text-[11px] text-muted-foreground">
                             {payout.statusReason}

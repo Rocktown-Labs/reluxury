@@ -13,6 +13,10 @@ import {
   syncSellerAccountFromStripe,
   upsertSellerFromStripeAccount,
 } from "@/lib/connect";
+import {
+  CONNECT_MANUAL_REVIEW_MARKER,
+  payoutNeedsManualReview,
+} from "@/lib/connect-shared";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { requireStaffPermission } from "@/lib/staff-auth";
@@ -65,7 +69,7 @@ async function createSellerOnboardingLink(
   return { linkUrl: link.url, seller };
 }
 
-/** Run a preflight using the same app URL as generated onboarding links. */
+/** Return Connect sellers and payout ledger for staff with payouts.manage. */
 export const adminGetConnectOverview = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -80,7 +84,6 @@ export const adminGetConnectOverview = createServerFn({ method: "GET" })
       }),
     ]);
     return {
-      appBaseUrl: getStripeAppUrl(),
       connectEnabled: isConnectTestMode(),
       mode: getStripeMode(),
       payouts,
@@ -165,10 +168,7 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
     if (payout.amountCents <= 0) {
       throw new Error("Payout amount must be greater than zero");
     }
-    if (
-      payout.status === "processing" &&
-      payout.statusReason?.toLowerCase().includes("manual review")
-    ) {
+    if (payoutNeedsManualReview(payout.statusReason)) {
       throw new Error("Payout requires manual review before retrying");
     }
     const seller = await findSellerForPayout(db, payout);
@@ -240,14 +240,16 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
       throw error;
     }
     // If a post-transfer write fails, the payout stays retryable: Stripe's
-    // idempotency key returns the same transfer on the next attempt.
+    // idempotency key returns the same transfer on the next attempt. Guard
+    // status/reason in SQL so a concurrent refund reversal or manual-review
+    // flag is not overwritten by this local success write.
     await db
       .update(connectPayouts)
       .set({
         lastError: null,
         paidAt: new Date(),
-        status: "paid",
-        statusReason: "Paid in Stripe test mode",
+        status: sql`CASE WHEN ${connectPayouts.status} = 'reversed' OR lower(COALESCE(${connectPayouts.statusReason}, '')) LIKE ${`%${CONNECT_MANUAL_REVIEW_MARKER}%`} THEN ${connectPayouts.status} ELSE 'paid' END`,
+        statusReason: sql`CASE WHEN ${connectPayouts.status} = 'reversed' OR lower(COALESCE(${connectPayouts.statusReason}, '')) LIKE ${`%${CONNECT_MANUAL_REVIEW_MARKER}%`} THEN ${connectPayouts.statusReason} ELSE 'Paid in Stripe test mode' END`,
         stripeTransferId: transfer.id,
         updatedAt: new Date(),
       })

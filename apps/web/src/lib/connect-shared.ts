@@ -1,3 +1,7 @@
+export const CONNECT_MANUAL_REVIEW_MARKER = "manual review";
+
+export type ConnectStatusKind = "payout" | "seller";
+
 export const CONNECT_SELLER_STATUS_LABELS: Record<string, string> = {
   disabled: "Disabled",
   enabled: "Enabled — ready for payouts",
@@ -15,12 +19,15 @@ export const CONNECT_PAYOUT_STATUS_LABELS: Record<string, string> = {
   reversed: "Reversed",
 };
 
-export function getConnectStatusLabel(status: string): string {
-  return (
-    CONNECT_SELLER_STATUS_LABELS[status] ??
-    CONNECT_PAYOUT_STATUS_LABELS[status] ??
-    status
-  );
+export function getConnectStatusLabel(
+  status: string,
+  kind: ConnectStatusKind
+): string {
+  const labels =
+    kind === "seller"
+      ? CONNECT_SELLER_STATUS_LABELS
+      : CONNECT_PAYOUT_STATUS_LABELS;
+  return labels[status] ?? status;
 }
 
 export function connectStatusClass(status: string): string {
@@ -36,13 +43,37 @@ export function connectStatusClass(status: string): string {
   return "border-gold/30 bg-gold/10 text-gold";
 }
 
+/** Shared by server retry guards and UI so wording changes cannot drift. */
+export function payoutNeedsManualReview(
+  statusReason: string | null | undefined
+): boolean {
+  return (
+    statusReason?.toLowerCase().includes(CONNECT_MANUAL_REVIEW_MARKER) ?? false
+  );
+}
+
+interface CachedCurrencyFormatter {
+  divisor: number;
+  formatter: Intl.NumberFormat;
+}
+
+const connectCurrencyFormatters = new Map<string, CachedCurrencyFormatter>();
+
 export function formatConnectCurrency(cents: number, currency = "usd"): string {
   const code = (currency || "usd").toUpperCase();
   try {
-    return new Intl.NumberFormat("en-US", {
-      currency: code,
-      style: "currency",
-    }).format(cents / 100);
+    let entry = connectCurrencyFormatters.get(code);
+    if (!entry) {
+      const formatter = new Intl.NumberFormat("en-US", {
+        currency: code,
+        style: "currency",
+      });
+      const fractionDigits =
+        formatter.resolvedOptions().maximumFractionDigits ?? 2;
+      entry = { divisor: 10 ** fractionDigits, formatter };
+      connectCurrencyFormatters.set(code, entry);
+    }
+    return entry.formatter.format(cents / entry.divisor);
   } catch {
     return `${code} ${(cents / 100).toFixed(2)}`;
   }

@@ -2,19 +2,20 @@ import {
   connectStatusClass,
   getConnectStatusLabel,
 } from "@/lib/connect-shared";
+import type { ConnectStatusKind } from "@/lib/connect-shared";
 
 export function ConnectStatusPill({
-  label,
+  kind,
   status,
 }: {
-  label?: string;
+  kind: ConnectStatusKind;
   status: string;
 }) {
   return (
     <span
       className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${connectStatusClass(status)}`}
     >
-      {label ?? getConnectStatusLabel(status)}
+      {getConnectStatusLabel(status, kind)}
     </span>
   );
 }

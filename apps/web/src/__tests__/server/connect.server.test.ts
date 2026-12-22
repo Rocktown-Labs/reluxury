@@ -40,6 +40,11 @@ import {
   syncTransferPayoutFromStripe,
 } from "@/lib/connect";
 import {
+  formatConnectCurrency,
+  getConnectStatusLabel,
+  payoutNeedsManualReview,
+} from "@/lib/connect-shared";
+import {
   assertConnectTestMode,
   createStripeConnectAccount,
   signStripeWebhookPayload,
@@ -538,6 +543,35 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("Connect shared presentation helpers", () => {
+  it("keeps seller and payout status labels domain-explicit", () => {
+    expect(getConnectStatusLabel("pending", "seller")).toBe(
+      "Onboarding pending"
+    );
+    expect(getConnectStatusLabel("pending", "payout")).toBe("pending");
+    expect(getConnectStatusLabel("enabled", "seller")).toBe(
+      "Enabled — ready for payouts"
+    );
+    expect(getConnectStatusLabel("blocked", "payout")).toBe("Blocked");
+  });
+
+  it("formats major and zero-decimal currencies correctly", () => {
+    expect(formatConnectCurrency(8400, "usd")).toBe("$84.00");
+    expect(formatConnectCurrency(8400, "jpy")).toContain("8,400");
+    expect(formatConnectCurrency(12_340, "kwd")).toContain("12.340");
+  });
+
+  it("detects the shared manual-review marker case-insensitively", () => {
+    expect(
+      payoutNeedsManualReview("Partial refund after payout — Manual Review")
+    ).toBe(true);
+    expect(payoutNeedsManualReview("Seller has not started onboarding")).toBe(
+      false
+    );
+    expect(payoutNeedsManualReview(null)).toBe(false);
+  });
 });
 
 describe("Connect permissions and live-mode rejection", () => {
@@ -1202,6 +1236,34 @@ describe("payout eligibility, dedupe and refunds", () => {
       source: "in_store_sale",
       status: "blocked",
     });
+    const [item] = await queryAll<{ status: string }>(
+      "select status from consignment_items where id = ?",
+      "ci-instore"
+    );
+    expect(item?.status).toBe("sold_in_store");
+    const [product] = await queryAll<{ is_active: number; quantity: number }>(
+      "select is_active, quantity from products where id = ?",
+      "prod-instore"
+    );
+    expect(product).toMatchObject({ is_active: 0, quantity: 0 });
+
+    // A retry that changes the sale price must not silently keep a stale
+    // obligation computed from the earlier amount.
+    await expect(
+      recordConsignmentPayoutForInStoreSale(database, {
+        item: {
+          commissionPercent: 10,
+          id: "ci-instore",
+          listingPrice: 90,
+          ownershipMode: "consignment",
+          payoutTiming: "on_sale",
+          sellerEmail: sellerUser.email,
+          sellerName: "Synth Seller",
+          termsStatus: "agreed",
+        },
+        saleAmount: 95,
+      })
+    ).rejects.toThrow("different amount");
   });
 });
 
@@ -1433,6 +1495,22 @@ describe("payout execution and transfer webhooks", () => {
     );
     expect(settled?.status).toBe("paid");
     expect(settled?.statusReason).toContain("manual review");
+
+    // A reversed payout is not promoted back to paid by a transfer webhook.
+    await database
+      .update(schema.connectPayouts)
+      .set({ status: "reversed", statusReason: "Stripe transfer reversed" })
+      .where(eq(schema.connectPayouts.id, payout.id));
+    const stillReversed = await syncTransferPayoutFromStripe(
+      database,
+      {
+        amount: 8000,
+        id: "tr_partial_review",
+        metadata: { payoutId: payout.id },
+      },
+      "transfer.created"
+    );
+    expect(stillReversed?.status).toBe("reversed");
   });
 
   it("reconciles transfer webhooks via metadata.payoutId when the transfer id was not saved", async () => {
