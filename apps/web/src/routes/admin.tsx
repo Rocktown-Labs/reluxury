@@ -158,6 +158,21 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+/** Marks a tab that only full admins (owner or admin role) can open. */
+const FULL_ADMIN_ONLY = "full-admin-only";
+
+/** The one rule for whether a staff member may open a tab. */
+function tabAllowed(
+  required: string | null,
+  isFullAdmin: boolean,
+  permissions: string[]
+): boolean {
+  if (required === FULL_ADMIN_ONLY) {
+    return isFullAdmin;
+  }
+  return !required || isFullAdmin || permissions.includes(required);
+}
+
 export const TAB_PERMISSIONS: Record<string, string | null> = {
   "abandoned-carts": "marketing.manage",
   alterations: "alterations.manage",
@@ -168,7 +183,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   dashboard: null,
   events: "workshops.manage",
   intake: "intake.manage",
-  onboarding: "settings.manage",
+  onboarding: FULL_ADMIN_ONLY,
   orders: "orders.manage",
   products: "products.manage",
   promotions: "marketing.manage",
@@ -198,10 +213,8 @@ export const Route = createFileRoute("/admin")({
       (staff?.role === "owner" || staff?.role === "admin");
     const permissions: string[] =
       isFullAdmin || !staff?.isActive ? [] : (staff.permissions ?? []);
-    const allow = (tab: string) => {
-      const required = TAB_PERMISSIONS[tab];
-      return !required || isFullAdmin || permissions.includes(required);
-    };
+    const allow = (tab: string) =>
+      tabAllowed(TAB_PERMISSIONS[tab] ?? null, isFullAdmin, permissions);
     const maybe = async <T,>(
       tab: string,
       fn: () => Promise<T>
@@ -444,13 +457,8 @@ function AdminDashboard() {
     : ((staffMe?.staff?.permissions as string[] | undefined) ??
       loaderData.viewer.permissions);
 
-  const canSeeTab = (value: string) => {
-    if (value === "onboarding") {
-      return isFullAdmin;
-    }
-    const required = TAB_PERMISSIONS[value];
-    return !required || isFullAdmin || myPermissions.includes(required);
-  };
+  const canSeeTab = (value: string) =>
+    tabAllowed(TAB_PERMISSIONS[value] ?? null, isFullAdmin, myPermissions);
 
   const selectTab = (value: string) => {
     setActiveTab(value);

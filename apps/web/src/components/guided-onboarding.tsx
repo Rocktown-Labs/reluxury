@@ -1,12 +1,13 @@
 import { Button } from "@reluxury/ui/components/button";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { getOnboarding, saveOnboardingStep } from "@/functions/onboarding";
 import type { Onboarding } from "@/functions/onboarding";
 import { onboardingStepId, onboardingSteps } from "@/lib/onboarding";
 import type { OnboardingProgress, OnboardingStepId } from "@/lib/onboarding";
 import type { OnboardingClip } from "@/lib/onboarding-clips";
+import { createSaveQueue } from "@/lib/onboarding-save-queue";
 
 function describeStore(snapshot: Onboarding["snapshot"]) {
   const { contact, consignment, product, workshop } = snapshot;
@@ -288,36 +289,22 @@ function OwnerChecklist({
   const [changes, setChanges] = useState<
     Partial<Record<OnboardingStepId, OnboardingProgress>>
   >({});
-  const pending = useRef(new Map<OnboardingStepId, OnboardingProgress>());
-  const syncing = useRef(false);
+  const [queue] = useState(() =>
+    createSaveQueue<OnboardingStepId, OnboardingProgress>((step, patch) =>
+      saveOnboardingStep({ data: { patch, step } })
+    )
+  );
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  const sync = async () => {
-    if (syncing.current) {
-      return;
-    }
-    syncing.current = true;
+  const flush = async () => {
     setSaving(true);
     setFailed(false);
     try {
-      for (const [step, patch] of pending.current) {
-        // Keep a newer change to this step queued if it arrives during this write.
-        await saveOnboardingStep({ data: { patch, step } });
-        if (pending.current.get(step) === patch) {
-          pending.current.delete(step);
-        } else {
-          const next = pending.current.get(step);
-          pending.current.delete(step);
-          if (next) {
-            pending.current.set(step, next);
-          }
-        }
-      }
+      await queue.flush();
     } catch {
       setFailed(true);
     } finally {
-      syncing.current = false;
       setSaving(false);
     }
   };
@@ -354,7 +341,7 @@ function OwnerChecklist({
           value={confirmed}
         />
         {failed && (
-          <Button onClick={() => void sync()} size="sm" variant="outline">
+          <Button onClick={() => void flush()} size="sm" variant="outline">
             Retry save
           </Button>
         )}
@@ -377,15 +364,12 @@ function OwnerChecklist({
             onNavigate={onNavigate}
             progress={{ ...owner.steps[step], ...changes[step] }}
             onSave={(patch) => {
-              pending.current.set(step, {
-                ...pending.current.get(step),
-                ...patch,
-              });
+              queue.enqueue(step, patch);
               setChanges((previous) => ({
                 ...previous,
                 [step]: { ...previous[step], ...patch },
               }));
-              void sync();
+              void flush();
             }}
           />
         ))}
