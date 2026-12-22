@@ -1,6 +1,9 @@
-import type { AuthDb } from "@reluxury/auth/otp";
-import { resolveStripeCustomerForCheckout } from "@reluxury/auth/stripe";
 /* oxlint-disable complexity */
+import type { AuthDb } from "@reluxury/auth/otp";
+import {
+  clearStripeCustomerForUser,
+  resolveStripeCustomerForCheckout,
+} from "@reluxury/auth/stripe";
 import { createDb } from "@reluxury/db";
 import {
   orders,
@@ -35,6 +38,7 @@ import {
   createStripeCheckoutSession,
   getStripeAppUrl,
   isStripeConfigured,
+  StripeRequestError,
 } from "@/lib/stripe";
 import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 import { authMiddleware } from "@/middleware/auth";
@@ -268,16 +272,18 @@ async function startCheckoutSessionForOrder(
   const expiresAtSeconds = Math.floor(
     Math.max(storedExpiryMs, Date.now() + STRIPE_CHECKOUT_TTL_MS) / 1000
   );
+  // AppDb and AuthDb wrap the same D1 drizzle database; auth exports the
+  // union type its adapter accepts so the shared helpers can take either.
+  const authDb = db as unknown as AuthDb;
   const stripeCustomerId = input.userId
-    ? await resolveStripeCustomerForCheckout(
-        db as unknown as AuthDb,
-        input.userId
+    ? await resolveStripeCustomerForCheckout(authDb, input.userId).catch(
+        () => null
       )
     : null;
-  const session = await createStripeCheckoutSession({
+  const sessionInput = (customerId: string | null) => ({
     appUrl: getStripeAppUrl(),
     customerEmail: order.email,
-    customerId: stripeCustomerId,
+    customerId,
     expiresAtSeconds,
     idempotencyKey: `checkout-session:${order.id}:${expiresAtSeconds}`,
     lineItems: buildStripeCheckoutLineItems({
@@ -295,6 +301,26 @@ async function startCheckoutSessionForOrder(
     orderId: order.id,
     orderNumber: order.orderNumber,
   });
+  let session;
+  try {
+    session = await createStripeCheckoutSession(sessionInput(stripeCustomerId));
+  } catch (error) {
+    if (
+      !(
+        stripeCustomerId &&
+        input.userId &&
+        error instanceof StripeRequestError &&
+        error.code === "resource_missing"
+      )
+    ) {
+      throw error;
+    }
+    // The stored Stripe customer was deleted or belongs to another account
+    // (for example after a test-mode reset). Forget it and retry once with the
+    // checkout email so a stale link never blocks a shopper.
+    await clearStripeCustomerForUser(authDb, input.userId, stripeCustomerId);
+    session = await createStripeCheckoutSession(sessionInput(null));
+  }
   if (!session.url) {
     throw new Error("Stripe Checkout did not return a payment URL");
   }

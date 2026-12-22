@@ -11,6 +11,7 @@ import type { AuthDb } from "./otp";
 import { ensureConfiguredOwnerAccess, passwordlessOtp } from "./otp";
 import {
   betterAuthStripePlugin,
+  isStripeWebhookConfigured,
   provisionStripeCustomerSafely,
 } from "./stripe";
 
@@ -78,9 +79,13 @@ export function createAuth() {
         defaultRole: "customer",
       }),
       passwordlessOtp(),
-      betterAuthStripePlugin({
-        stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
-      }),
+      ...(isStripeWebhookConfigured()
+        ? [
+            betterAuthStripePlugin({
+              stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
+            }),
+          ]
+        : []),
     ],
     secret: env.BETTER_AUTH_SECRET,
     session: {

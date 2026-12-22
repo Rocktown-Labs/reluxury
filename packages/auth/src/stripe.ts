@@ -7,7 +7,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { AuthDb } from "./otp";
 
 const STRIPE_API_BASE = "https://api.stripe.com/v1";
-const STRIPE_REQUEST_TIMEOUT_MS = 10_000;
+const STRIPE_REQUEST_TIMEOUT_MS = 5000;
+const STRIPE_CUSTOMER_SYNC_TIMEOUT_MS = 4000;
 const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
 const STRIPE_CUSTOMER_ID_PATTERN = /^cus_[A-Za-z0-9_]+$/;
 const STRIPE_CUSTOMER_IDEMPOTENCY_PREFIX = "reluxury-stripe-customer-";
@@ -41,6 +42,45 @@ export function isStripeCustomerSyncConfigured(): boolean {
   return runtimeEnv().STRIPE_MODE === "live"
     ? isStripeLiveKey(key)
     : isStripeTestKey(key);
+}
+
+/**
+ * The Better Auth Stripe plugin's webhook endpoint is only registered when a
+ * Stripe signing secret is present; otherwise there is nothing it could verify.
+ */
+export function isStripeWebhookConfigured(): boolean {
+  return (runtimeEnv().STRIPE_WEBHOOK_SECRET ?? "").startsWith("whsec_");
+}
+
+export class StripeCustomerSyncError extends Error {
+  readonly code: string | null;
+  readonly status: number;
+  readonly type: string | null;
+
+  constructor(
+    status: number,
+    options: { code?: string | null; type?: string | null } = {}
+  ) {
+    super(`Stripe request failed (${status})`);
+    this.name = "StripeCustomerSyncError";
+    this.status = status;
+    this.code = options.code ?? null;
+    this.type = options.type ?? null;
+  }
+}
+
+function logStripeCustomerSyncFailure(error: unknown): void {
+  if (error instanceof StripeCustomerSyncError) {
+    const detail = [error.status, error.code, error.type]
+      .filter(Boolean)
+      .join("/");
+    console.error(`Stripe customer provisioning failed (${detail})`);
+    return;
+  }
+  console.error(
+    "Stripe customer provisioning failed",
+    error instanceof Error ? error.name : "unknown error"
+  );
 }
 
 function assertStripeCustomerSyncKey(): string {
@@ -135,6 +175,7 @@ async function stripeApiRequest<T>(
     body?: URLSearchParams;
     idempotencyKey?: string;
     method?: "GET" | "POST";
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
   const key = assertStripeCustomerSyncKey();
@@ -151,10 +192,16 @@ async function stripeApiRequest<T>(
     body: input.body,
     headers,
     method: input.method ?? (input.body ? "POST" : "GET"),
-    signal: AbortSignal.timeout(STRIPE_REQUEST_TIMEOUT_MS),
+    signal: input.signal ?? AbortSignal.timeout(STRIPE_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`Stripe request failed (${response.status})`);
+    const payload = (await response.json().catch(() => null)) as {
+      error?: { code?: string | null; type?: string | null };
+    } | null;
+    throw new StripeCustomerSyncError(response.status, {
+      code: payload?.error?.code ?? null,
+      type: payload?.error?.type ?? null,
+    });
   }
   return (await response.json()) as T;
 }
@@ -239,7 +286,9 @@ function emptyCustomerIterable(): AsyncIterable<StripeCustomerRecord> {
  * metadata, and `customers.list` (the plugin's email fallback) returns no
  * matches. Customer creation is idempotent per user id.
  */
-export function createStripePluginClient(): StripeCustomerClient {
+export function createStripePluginClient(
+  clientOptions: { signal?: AbortSignal } = {}
+): StripeCustomerClient {
   return {
     customers: {
       async create(params, options) {
@@ -252,6 +301,7 @@ export function createStripePluginClient(): StripeCustomerClient {
         return stripeApiRequest<StripeCustomerRecord>("/customers", {
           body: form,
           idempotencyKey,
+          signal: clientOptions.signal,
         });
       },
       list() {
@@ -262,7 +312,8 @@ export function createStripePluginClient(): StripeCustomerClient {
       },
       async retrieve(id) {
         return stripeApiRequest<StripeCustomerRecord>(
-          `/customers/${encodeURIComponent(id)}`
+          `/customers/${encodeURIComponent(id)}`,
+          { signal: clientOptions.signal }
         );
       },
       async search(params) {
@@ -275,7 +326,8 @@ export function createStripePluginClient(): StripeCustomerClient {
           query: params.query,
         });
         return stripeApiRequest<{ data: StripeCustomerRecord[] }>(
-          `/customers/search?${search.toString()}`
+          `/customers/search?${search.toString()}`,
+          { signal: clientOptions.signal }
         );
       },
       async update(id, params) {
@@ -283,7 +335,7 @@ export function createStripePluginClient(): StripeCustomerClient {
         appendCustomerForm(form, params);
         return stripeApiRequest<StripeCustomerRecord>(
           `/customers/${encodeURIComponent(id)}`,
-          { body: form }
+          { body: form, signal: clientOptions.signal }
         );
       },
     },
@@ -336,29 +388,36 @@ async function findStripeCustomerByUserId(
 export async function ensureStripeCustomerForUser(
   db: AuthDb,
   user: StripeLinkableUser,
-  client: StripeCustomerClient = createStripePluginClient()
+  client?: StripeCustomerClient
 ): Promise<string | null> {
-  const storedFromUser = normalizeStripeCustomerId(user.stripeCustomerId);
-  if (storedFromUser) {
-    return storedFromUser;
-  }
-  const [storedRow] = await db
-    .select({ stripeCustomerId: userTable.stripeCustomerId })
-    .from(userTable)
-    .where(eq(userTable.id, user.id))
-    .limit(1);
-  const stored = normalizeStripeCustomerId(storedRow?.stripeCustomerId);
-  if (stored) {
-    return stored;
-  }
-  if (!isStripeCustomerSyncConfigured()) {
-    return null;
-  }
   try {
-    const existing = await findStripeCustomerByUserId(client, user.id);
+    const storedFromUser = normalizeStripeCustomerId(user.stripeCustomerId);
+    if (storedFromUser) {
+      return storedFromUser;
+    }
+    const [storedRow] = await db
+      .select({ stripeCustomerId: userTable.stripeCustomerId })
+      .from(userTable)
+      .where(eq(userTable.id, user.id))
+      .limit(1);
+    const stored = normalizeStripeCustomerId(storedRow?.stripeCustomerId);
+    if (stored) {
+      return stored;
+    }
+    if (!isStripeCustomerSyncConfigured()) {
+      return null;
+    }
+    // One deadline covers both the metadata search and the create so a Stripe
+    // outage can delay sign-in or checkout by at most a few seconds.
+    const activeClient =
+      client ??
+      createStripePluginClient({
+        signal: AbortSignal.timeout(STRIPE_CUSTOMER_SYNC_TIMEOUT_MS),
+      });
+    const existing = await findStripeCustomerByUserId(activeClient, user.id);
     const customer =
       existing ??
-      (await client.customers.create(
+      (await activeClient.customers.create(
         {
           email: user.email,
           metadata: {
@@ -385,8 +444,8 @@ export async function ensureStripeCustomerForUser(
       .where(eq(userTable.id, user.id))
       .limit(1);
     return normalizeStripeCustomerId(finalRow?.stripeCustomerId) ?? customerId;
-  } catch {
-    console.error("Stripe customer provisioning failed");
+  } catch (error) {
+    logStripeCustomerSyncFailure(error);
     return null;
   }
 }
@@ -401,8 +460,8 @@ export async function provisionStripeCustomerSafely(
 ): Promise<void> {
   try {
     await ensureStripeCustomerForUser(db, user);
-  } catch {
-    console.error("Stripe customer provisioning failed");
+  } catch (error) {
+    logStripeCustomerSyncFailure(error);
   }
 }
 
@@ -414,27 +473,63 @@ export async function resolveStripeCustomerForCheckout(
   db: AuthDb,
   userId: string
 ): Promise<string | null> {
-  const [found] = await db
-    .select({
-      email: userTable.email,
-      id: userTable.id,
-      name: userTable.name,
-      stripeCustomerId: userTable.stripeCustomerId,
-    })
-    .from(userTable)
-    .where(eq(userTable.id, userId))
-    .limit(1);
-  if (!found) {
+  try {
+    const [found] = await db
+      .select({
+        email: userTable.email,
+        id: userTable.id,
+        name: userTable.name,
+        stripeCustomerId: userTable.stripeCustomerId,
+      })
+      .from(userTable)
+      .where(eq(userTable.id, userId))
+      .limit(1);
+    if (!found) {
+      return null;
+    }
+    return await ensureStripeCustomerForUser(db, found);
+  } catch (error) {
+    logStripeCustomerSyncFailure(error);
     return null;
   }
-  return ensureStripeCustomerForUser(db, found);
 }
 
+/**
+ * Clears a stored customer link only when it still matches the id that Stripe
+ * reported as missing, so a concurrent fresh link is never discarded.
+ */
+export async function clearStripeCustomerForUser(
+  db: AuthDb,
+  userId: string,
+  stripeCustomerId: string
+): Promise<void> {
+  try {
+    await db
+      .update(userTable)
+      .set({ stripeCustomerId: null })
+      .where(
+        and(
+          eq(userTable.id, userId),
+          eq(userTable.stripeCustomerId, stripeCustomerId)
+        )
+      );
+  } catch (error) {
+    logStripeCustomerSyncFailure(error);
+  }
+}
+
+/**
+ * Registers Better Auth's Stripe plugin for its signup hooks/types and hidden
+ * `/stripe/webhook` endpoint. The plugin's built-in `createCustomerOnSignUp`
+ * hook links by email and can race our no-email-linking provisioning, so
+ * customers are created through `ensureStripeCustomerForUser` on OTP/OAuth
+ * sign-in and checkout instead.
+ */
 export function betterAuthStripePlugin(options: {
   stripeWebhookSecret: string;
 }): BetterAuthPlugin {
   return stripePluginFactory({
-    createCustomerOnSignUp: isStripeCustomerSyncConfigured(),
+    createCustomerOnSignUp: false,
     stripeClient: createStripePluginClient() as unknown as Parameters<
       typeof stripePluginFactory
     >[0]["stripeClient"],

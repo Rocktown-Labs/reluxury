@@ -4,6 +4,7 @@ import {
   createStripePluginClient,
   ensureStripeCustomerForUser,
   isStripeCustomerSyncConfigured,
+  isStripeWebhookConfigured,
   normalizeStripeCustomerId,
   provisionStripeCustomerSafely,
   resolveStripeCustomerForCheckout,
@@ -194,6 +195,19 @@ async function stripeFetchMock(
   if (method === "POST" && parsed.pathname === "/v1/checkout/sessions") {
     if (!body) {
       throw new Error("Missing checkout body");
+    }
+    const requestedCustomer = body.get("customer");
+    if (requestedCustomer && !customers.has(requestedCustomer)) {
+      return stripeJson(
+        {
+          error: {
+            code: "resource_missing",
+            message: "No such customer",
+            type: "invalid_request_error",
+          },
+        },
+        400
+      );
     }
     sessionSequence += 1;
     const id = `cs_test_${sessionSequence}`;
@@ -595,6 +609,10 @@ describe("Stripe customer provisioning for existing and returning users", () => 
     expect(stripeCalls).toHaveLength(0);
     expect(normalizeStripeCustomerId(" not-a-customer ")).toBeNull();
     expect(normalizeStripeCustomerId(" cus_valid_123 ")).toBe("cus_valid_123");
+    expect(isStripeWebhookConfigured()).toBe(false);
+    hoisted.env.STRIPE_WEBHOOK_SECRET = "whsec_reluxury_customer_unit";
+    expect(isStripeWebhookConfigured()).toBe(true);
+    delete hoisted.env.STRIPE_WEBHOOK_SECRET;
   });
 });
 
@@ -659,6 +677,74 @@ describe("Checkout customer selection", () => {
         (call) => call.method === "POST" && call.path === "/customers"
       )
     ).toHaveLength(1);
+  });
+
+  it("clears a stale stored customer and retries checkout with the checkout email", async () => {
+    await seedUser({
+      email: "stale@example.invalid",
+      id: "buyer",
+      stripeCustomerId: "cus_deleted_in_stripe",
+    });
+    await addProductAndCart();
+    const first = (await Reflect.apply(createOrder, null, [
+      {
+        context: { session: { user: { id: "buyer" } } },
+        data: {
+          checkoutKey: crypto.randomUUID(),
+          deliveryMethod: "pickup",
+          email: "buyer@example.invalid",
+          name: "QA Buyer",
+        },
+      },
+    ])) as { checkoutUrl?: string; orderId: string };
+    expect(first.checkoutUrl).toBe(
+      "https://checkout.stripe.com/c/pay/cs_test_1"
+    );
+    expect(
+      await queryAll("select stripe_customer_id from user where id='buyer'")
+    ).toEqual([{ stripe_customer_id: null }]);
+    const sessionCalls = stripeCalls.filter(
+      (stripeCall) =>
+        stripeCall.method === "POST" && stripeCall.path === "/checkout/sessions"
+    );
+    expect(sessionCalls).toHaveLength(2);
+    expect(sessionCalls[0]?.body?.get("customer")).toBe(
+      "cus_deleted_in_stripe"
+    );
+    expect(sessionCalls[0]?.body?.get("customer_email")).toBeNull();
+    expect(sessionCalls[1]?.body?.get("customer")).toBeNull();
+    expect(sessionCalls[1]?.body?.get("customer_email")).toBe(
+      "buyer@example.invalid"
+    );
+    expect(
+      stripeCalls.filter((stripeCall) => stripeCall.path === "/customers")
+    ).toHaveLength(0);
+
+    // The next signed-in checkout provisions a fresh customer and stores it.
+    await run(
+      "insert into cart_items(id,user_id,product_id,quantity,size,created_at,updated_at) values('cart-coat-2','buyer','coat',1,null,1,1)"
+    );
+    const second = (await Reflect.apply(createOrder, null, [
+      {
+        context: { session: { user: { id: "buyer" } } },
+        data: {
+          checkoutKey: crypto.randomUUID(),
+          deliveryMethod: "pickup",
+          email: "buyer@example.invalid",
+          name: "QA Buyer",
+        },
+      },
+    ])) as { checkoutUrl?: string; orderId: string };
+    expect(second.orderId).not.toBe(first.orderId);
+    expect(
+      await queryAll("select stripe_customer_id from user where id='buyer'")
+    ).toEqual([{ stripe_customer_id: "cus_test_1" }]);
+    const lastSession = stripeCalls.findLast(
+      (stripeCall) =>
+        stripeCall.method === "POST" && stripeCall.path === "/checkout/sessions"
+    );
+    expect(lastSession?.body?.get("customer")).toBe("cus_test_1");
+    expect(lastSession?.body?.get("customer_email")).toBeNull();
   });
 
   it("keeps guest checkout on customer_email without touching Stripe customers", async () => {

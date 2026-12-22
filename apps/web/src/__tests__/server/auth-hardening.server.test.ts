@@ -1730,19 +1730,23 @@ describe("passwordless email OTP signup and sign-in", () => {
           newEmail
         )
       ).toEqual([{ stripe_customer_id: "cus_auth_2" }]);
+      const [newUserRow] = await queryAll<{
+        id: string;
+        stripe_customer_id: string;
+      }>("select id, stripe_customer_id from user where email=?", newEmail);
       const newUserCreates = createCalls().filter((stripeCall) =>
         stripeCall.body.includes("new-stripe%40example.invalid")
       );
-      expect(newUserCreates.length).toBeGreaterThanOrEqual(1);
+      expect(newUserCreates).toHaveLength(1);
+      expect(newUserCreates[0]?.headers["Idempotency-Key"]).toBe(
+        `reluxury-stripe-customer-${newUserRow?.id ?? ""}`
+      );
       expect(
-        new Set(
-          newUserCreates.map(
-            (stripeCall) => stripeCall.headers["Idempotency-Key"]
-          )
-        ).size
-      ).toBe(1);
-      // The plugin hook and the verify hook can both attempt provisioning;
-      // Stripe idempotency keeps this to one customer per account.
+        new URLSearchParams(newUserCreates[0]?.body ?? "").get(
+          "metadata[userId]"
+        )
+      ).toBe(newUserRow?.id);
+      expect(createCalls()).toHaveLength(2);
       expect(stripeCustomers.size).toBe(2);
     } finally {
       globalThis.fetch = originalFetch;
