@@ -66,6 +66,7 @@ function describeStore(snapshot: Onboarding["snapshot"]) {
         ? `${workshop.title} · ${workshop.capacity === null ? "No limit set" : `${workshop.capacity} seats`}`
         : "No active upcoming workshop",
     ],
+    signin: [],
     staff: [`${snapshot.staffCount} active team members`],
     taxes: [
       "Checkout currently records zero tax. There is no tax settings screen.",

@@ -4,6 +4,7 @@ import { isFullAccess } from "@/lib/staff-auth";
 import type { StaffSession } from "@/lib/staff-auth";
 
 export const onboardingStepId = z.enum([
+  "signin",
   "profile",
   "payments",
   "taxes",
@@ -72,6 +73,12 @@ export const onboardingSteps = {
       "Check alteration intake and staff availability. Confirm upcoming workshop dates and seat limits.",
     tabs: ["alterations", "events", "schedule"],
     title: "Alterations and workshops",
+  },
+  signin: {
+    action:
+      "Sign in with the email code (passwordless login). Confirm the owner account works, then sign out and sign back in once.",
+    tabs: [],
+    title: "Sign in and confirm your owner account",
   },
   staff: {
     action:
