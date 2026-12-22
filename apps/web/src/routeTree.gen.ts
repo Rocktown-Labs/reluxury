@@ -13,6 +13,7 @@ import { Route as SignupRouteImport } from './routes/signup'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as SellRouteImport } from './routes/sell'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as OwnerSetupRouteImport } from './routes/owner-setup'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as EventsRouteImport } from './routes/events'
 import { Route as DashboardRouteImport } from './routes/dashboard'
@@ -25,10 +26,13 @@ import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ShopSlugRouteImport } from './routes/shop.$slug'
 import { Route as EventsSlugRouteImport } from './routes/events.$slug'
+import { Route as ApiWebhooksStripeRouteImport } from './routes/api/webhooks/stripe'
 import { Route as ApiWebhooksResendRouteImport } from './routes/api/webhooks/resend'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as AdminWorkshopsWorkshopIdRouteImport } from './routes/admin.workshops.$workshopId'
 import { Route as AdminOrdersOrderIdRouteImport } from './routes/admin.orders.$orderId'
+import { Route as AdminIntakeDraftIdRouteImport } from './routes/admin.intake.$draftId'
+import { Route as AdminConsignmentItemIdRouteImport } from './routes/admin.consignment.$itemId'
 import { Route as AdminAlterationsAlterationIdRouteImport } from './routes/admin.alterations.$alterationId'
 
 const SignupRoute = SignupRouteImport.update({
@@ -49,6 +53,11 @@ const SellRoute = SellRouteImport.update({
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OwnerSetupRoute = OwnerSetupRouteImport.update({
+  id: '/owner-setup',
+  path: '/owner-setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -111,6 +120,11 @@ const EventsSlugRoute = EventsSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => EventsRoute,
 } as any)
+const ApiWebhooksStripeRoute = ApiWebhooksStripeRouteImport.update({
+  id: '/api/webhooks/stripe',
+  path: '/api/webhooks/stripe',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWebhooksResendRoute = ApiWebhooksResendRouteImport.update({
   id: '/api/webhooks/resend',
   path: '/api/webhooks/resend',
@@ -132,6 +146,16 @@ const AdminOrdersOrderIdRoute = AdminOrdersOrderIdRouteImport.update({
   path: '/orders/$orderId',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminIntakeDraftIdRoute = AdminIntakeDraftIdRouteImport.update({
+  id: '/intake/$draftId',
+  path: '/intake/$draftId',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminConsignmentItemIdRoute = AdminConsignmentItemIdRouteImport.update({
+  id: '/consignment/$itemId',
+  path: '/consignment/$itemId',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminAlterationsAlterationIdRoute =
   AdminAlterationsAlterationIdRouteImport.update({
     id: '/alterations/$alterationId',
@@ -150,6 +174,7 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
+  '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
@@ -157,10 +182,13 @@ export interface FileRoutesByFullPath {
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
+  '/admin/consignment/$itemId': typeof AdminConsignmentItemIdRoute
+  '/admin/intake/$draftId': typeof AdminIntakeDraftIdRoute
   '/admin/orders/$orderId': typeof AdminOrdersOrderIdRoute
   '/admin/workshops/$workshopId': typeof AdminWorkshopsWorkshopIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
+  '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -173,6 +201,7 @@ export interface FileRoutesByTo {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
+  '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
@@ -180,10 +209,13 @@ export interface FileRoutesByTo {
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
+  '/admin/consignment/$itemId': typeof AdminConsignmentItemIdRoute
+  '/admin/intake/$draftId': typeof AdminIntakeDraftIdRoute
   '/admin/orders/$orderId': typeof AdminOrdersOrderIdRoute
   '/admin/workshops/$workshopId': typeof AdminWorkshopsWorkshopIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
+  '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -197,6 +229,7 @@ export interface FileRoutesById {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
+  '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
@@ -204,10 +237,13 @@ export interface FileRoutesById {
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
+  '/admin/consignment/$itemId': typeof AdminConsignmentItemIdRoute
+  '/admin/intake/$draftId': typeof AdminIntakeDraftIdRoute
   '/admin/orders/$orderId': typeof AdminOrdersOrderIdRoute
   '/admin/workshops/$workshopId': typeof AdminWorkshopsWorkshopIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
+  '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -222,6 +258,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
+    | '/owner-setup'
     | '/reset-password'
     | '/sell'
     | '/shop'
@@ -229,10 +266,13 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
+    | '/admin/consignment/$itemId'
+    | '/admin/intake/$draftId'
     | '/admin/orders/$orderId'
     | '/admin/workshops/$workshopId'
     | '/api/auth/$'
     | '/api/webhooks/resend'
+    | '/api/webhooks/stripe'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -245,6 +285,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
+    | '/owner-setup'
     | '/reset-password'
     | '/sell'
     | '/shop'
@@ -252,10 +293,13 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
+    | '/admin/consignment/$itemId'
+    | '/admin/intake/$draftId'
     | '/admin/orders/$orderId'
     | '/admin/workshops/$workshopId'
     | '/api/auth/$'
     | '/api/webhooks/resend'
+    | '/api/webhooks/stripe'
   id:
     | '__root__'
     | '/'
@@ -268,6 +312,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
+    | '/owner-setup'
     | '/reset-password'
     | '/sell'
     | '/shop'
@@ -275,10 +320,13 @@ export interface FileRouteTypes {
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
+    | '/admin/consignment/$itemId'
+    | '/admin/intake/$draftId'
     | '/admin/orders/$orderId'
     | '/admin/workshops/$workshopId'
     | '/api/auth/$'
     | '/api/webhooks/resend'
+    | '/api/webhooks/stripe'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -292,12 +340,14 @@ export interface RootRouteChildren {
   DashboardRoute: typeof DashboardRoute
   EventsRoute: typeof EventsRouteWithChildren
   LoginRoute: typeof LoginRoute
+  OwnerSetupRoute: typeof OwnerSetupRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SellRoute: typeof SellRoute
   ShopRoute: typeof ShopRouteWithChildren
   SignupRoute: typeof SignupRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiWebhooksResendRoute: typeof ApiWebhooksResendRoute
+  ApiWebhooksStripeRoute: typeof ApiWebhooksStripeRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -328,6 +378,13 @@ declare module '@tanstack/react-router' {
       path: '/reset-password'
       fullPath: '/reset-password'
       preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/owner-setup': {
+      id: '/owner-setup'
+      path: '/owner-setup'
+      fullPath: '/owner-setup'
+      preLoaderRoute: typeof OwnerSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -414,6 +471,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EventsSlugRouteImport
       parentRoute: typeof EventsRoute
     }
+    '/api/webhooks/stripe': {
+      id: '/api/webhooks/stripe'
+      path: '/api/webhooks/stripe'
+      fullPath: '/api/webhooks/stripe'
+      preLoaderRoute: typeof ApiWebhooksStripeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/webhooks/resend': {
       id: '/api/webhooks/resend'
       path: '/api/webhooks/resend'
@@ -442,6 +506,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminOrdersOrderIdRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/intake/$draftId': {
+      id: '/admin/intake/$draftId'
+      path: '/intake/$draftId'
+      fullPath: '/admin/intake/$draftId'
+      preLoaderRoute: typeof AdminIntakeDraftIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/consignment/$itemId': {
+      id: '/admin/consignment/$itemId'
+      path: '/consignment/$itemId'
+      fullPath: '/admin/consignment/$itemId'
+      preLoaderRoute: typeof AdminConsignmentItemIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/alterations/$alterationId': {
       id: '/admin/alterations/$alterationId'
       path: '/alterations/$alterationId'
@@ -454,12 +532,16 @@ declare module '@tanstack/react-router' {
 
 interface AdminRouteChildren {
   AdminAlterationsAlterationIdRoute: typeof AdminAlterationsAlterationIdRoute
+  AdminConsignmentItemIdRoute: typeof AdminConsignmentItemIdRoute
+  AdminIntakeDraftIdRoute: typeof AdminIntakeDraftIdRoute
   AdminOrdersOrderIdRoute: typeof AdminOrdersOrderIdRoute
   AdminWorkshopsWorkshopIdRoute: typeof AdminWorkshopsWorkshopIdRoute
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
   AdminAlterationsAlterationIdRoute: AdminAlterationsAlterationIdRoute,
+  AdminConsignmentItemIdRoute: AdminConsignmentItemIdRoute,
+  AdminIntakeDraftIdRoute: AdminIntakeDraftIdRoute,
   AdminOrdersOrderIdRoute: AdminOrdersOrderIdRoute,
   AdminWorkshopsWorkshopIdRoute: AdminWorkshopsWorkshopIdRoute,
 }
@@ -498,12 +580,14 @@ const rootRouteChildren: RootRouteChildren = {
   DashboardRoute: DashboardRoute,
   EventsRoute: EventsRouteWithChildren,
   LoginRoute: LoginRoute,
+  OwnerSetupRoute: OwnerSetupRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SellRoute: SellRoute,
   ShopRoute: ShopRouteWithChildren,
   SignupRoute: SignupRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiWebhooksResendRoute: ApiWebhooksResendRoute,
+  ApiWebhooksStripeRoute: ApiWebhooksStripeRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

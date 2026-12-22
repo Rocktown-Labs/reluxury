@@ -5,7 +5,7 @@ import { Calendar, MapPin, Users } from "lucide-react";
 import { isUpcomingWorkshop } from "@/lib/workshops";
 
 interface EventCardProps {
-  event: typeof events.$inferSelect;
+  event: typeof events.$inferSelect & { remaining: number | null };
 }
 
 export default function EventCard({ event }: EventCardProps) {
@@ -69,10 +69,14 @@ export default function EventCard({ event }: EventCardProps) {
                 <span>{event.location}</span>
               </div>
             )}
-            {event.capacity && (
+            {event.remaining !== null && (
               <div className="flex items-center gap-1">
                 <Users className="h-3 w-3" />
-                <span>{event.capacity} spots</span>
+                <span>
+                  {event.remaining === 0
+                    ? "Sold out"
+                    : `${event.remaining} spots left`}
+                </span>
               </div>
             )}
           </div>

@@ -16,7 +16,11 @@ export const getRouter = () => {
     scrollRestoration: true,
   });
 
-  if (!router.isServer) {
+  if (
+    !import.meta.env.DEV &&
+    !router.isServer &&
+    window.location.hostname === "reluxury.shop"
+  ) {
     Sentry.init({
       dsn: "https://f9b043523361c4f6d1499e357ce17ab1@o4510278858309632.ingest.us.sentry.io/4511468981059584",
       enableLogs: true,

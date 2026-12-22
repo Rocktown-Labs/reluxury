@@ -41,11 +41,13 @@ function CartComponent() {
 
   const [guestItems, setGuestItems] = useState<CartItemDisplay[]>([]);
   const [isLoadingGuest, setIsLoadingGuest] = useState(true);
+  const [unavailableGuestCount, setUnavailableGuestCount] = useState(0);
 
   // Load guest cart products when not authenticated
   useEffect(() => {
     if (session) {
       setGuestItems([]);
+      setUnavailableGuestCount(0);
       setIsLoadingGuest(false);
       return;
     }
@@ -62,9 +64,11 @@ function CartComponent() {
       try {
         const products = await getProductsByIds({ data: ids });
         const merged: CartItemDisplay[] = [];
+        const unavailable: typeof raw = [];
         for (const item of raw) {
           const product = products.find((p) => p.id === item.productId);
           if (!product) {
+            unavailable.push(item);
             continue;
           }
           merged.push({
@@ -81,6 +85,10 @@ function CartComponent() {
             size: item.size,
           });
         }
+        for (const item of unavailable) {
+          removeFromGuestCart(item.productId, item.size ?? null);
+        }
+        setUnavailableGuestCount(unavailable.length);
         setGuestItems(merged);
       } catch {
         toast.error("Failed to load cart");
@@ -186,6 +194,17 @@ function CartComponent() {
       <h1 className="font-display text-3xl font-light text-foreground mb-8">
         Shopping Cart
       </h1>
+
+      {unavailableGuestCount > 0 && (
+        <div
+          role="status"
+          className="mb-6 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-sm text-amber-300"
+        >
+          {unavailableGuestCount === 1
+            ? "1 item in your cart is no longer available and was removed."
+            : `${unavailableGuestCount} items in your cart are no longer available and were removed.`}
+        </div>
+      )}
 
       <div className="grid lg:grid-cols-3 gap-12">
         {/* Cart Items */}

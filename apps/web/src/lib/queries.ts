@@ -16,6 +16,12 @@ import {
   adminGetBusinessSetupState,
 } from "@/functions/admin";
 import { getCart } from "@/functions/cart";
+import {
+  adminGetConsignmentItem,
+  adminGetConsignmentOverview,
+  adminGetQuickIntakeDraft,
+  adminGetUnlinkedProducts,
+} from "@/functions/consignment";
 import { adminGetIntakes, getMyIntakes } from "@/functions/intake";
 import {
   adminGetAuditLog,
@@ -62,6 +68,11 @@ export const adminKeys = {
   all: ["admin"] as const,
   alteration: (id: string) => [...adminKeys.all, "alteration", id] as const,
   alterations: () => [...adminKeys.all, "alterations"] as const,
+  consignmentItem: (id: string) =>
+    [...adminKeys.all, "consignment", "item", id] as const,
+  consignmentOverview: () => [...adminKeys.all, "consignment"] as const,
+  consignmentProducts: () =>
+    [...adminKeys.all, "consignment", "products"] as const,
   customers: () => [...adminKeys.all, "customers"] as const,
   event: (id: string) => [...adminKeys.all, "event", id] as const,
   events: () => [...adminKeys.all, "events"] as const,
@@ -70,6 +81,8 @@ export const adminKeys = {
   orders: () => [...adminKeys.all, "orders"] as const,
   products: () => [...adminKeys.all, "products"] as const,
   promotions: () => [...adminKeys.all, "promotions"] as const,
+  quickIntakeDraft: (id: string) =>
+    [...adminKeys.all, "quickIntakeDraft", id] as const,
   shifts: () => [...adminKeys.all, "shifts"] as const,
   shippoSettings: () => [...adminKeys.all, "shippoSettings"] as const,
   staff: () => [...adminKeys.all, "staff"] as const,
@@ -294,4 +307,28 @@ export const myIntakesQueryOptions = () =>
   queryOptions({
     queryFn: () => getMyIntakes(),
     queryKey: storeKeys.myIntakes(),
+  });
+
+export const adminConsignmentOverviewQueryOptions = () =>
+  queryOptions({
+    queryFn: () => adminGetConsignmentOverview(),
+    queryKey: adminKeys.consignmentOverview(),
+  });
+
+export const adminConsignmentItemQueryOptions = (id: string) =>
+  queryOptions({
+    queryFn: () => adminGetConsignmentItem({ data: id }),
+    queryKey: adminKeys.consignmentItem(id),
+  });
+
+export const adminQuickIntakeDraftQueryOptions = (id: string) =>
+  queryOptions({
+    queryFn: () => adminGetQuickIntakeDraft({ data: id }),
+    queryKey: adminKeys.quickIntakeDraft(id),
+  });
+
+export const adminUnlinkedProductsQueryOptions = () =>
+  queryOptions({
+    queryFn: () => adminGetUnlinkedProducts(),
+    queryKey: adminKeys.consignmentProducts(),
   });

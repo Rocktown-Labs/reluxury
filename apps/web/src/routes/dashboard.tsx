@@ -6,27 +6,36 @@ import {
   TabsList,
   TabsTrigger,
 } from "@reluxury/ui/components/tabs";
+import { useQuery } from "@tanstack/react-query";
 import {
   createFileRoute,
   Link,
   redirect,
   useNavigate,
 } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { Package, Scissors, Calendar, User, ArrowRight, Tag } from "lucide-react";
+import {
+  Package,
+  Scissors,
+  Calendar,
+  User,
+  ArrowRight,
+  Tag,
+} from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 
 import { getMyAlterationBookings } from "@/functions/alterations";
 import { getMyEventRegistrations } from "@/functions/events";
-import { getMyIntakes, respondToOffer } from "@/functions/intake";
 import { getUser } from "@/functions/get-user";
+import { getMyIntakes, respondToOffer } from "@/functions/intake";
 import { getOrders } from "@/functions/orders";
 import { myIntakesQueryOptions, myShiftsQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
 
 const dashboardSearchSchema = z.object({
-  tab: z.enum(["orders", "bookings", "events", "consignment", "profile"]).optional(),
+  tab: z
+    .enum(["orders", "bookings", "events", "consignment", "profile"])
+    .optional(),
 });
 
 export const Route = createFileRoute("/dashboard")({
@@ -45,7 +54,13 @@ export const Route = createFileRoute("/dashboard")({
       getMyEventRegistrations(),
       getMyIntakes(),
     ]);
-    return { bookings, intakes, orders, registrations, session: context.session };
+    return {
+      bookings,
+      intakes,
+      orders,
+      registrations,
+      session: context.session,
+    };
   },
   validateSearch: (search) => dashboardSearchSchema.parse(search),
 });
@@ -94,12 +109,18 @@ function DashboardComponent() {
     cancelled: "bg-red-500/10 text-red-500",
     completed: "bg-green-500/10 text-green-500",
     confirmed: "bg-blue-500/10 text-blue-500",
+    failed: "bg-red-500/10 text-red-500",
     in_progress: "bg-purple-500/10 text-purple-500",
+    paid: "bg-green-500/10 text-green-500",
+    partially_refunded: "bg-amber-500/10 text-amber-500",
     pending: "bg-yellow-500/10 text-yellow-500",
+    pending_payment: "bg-yellow-500/10 text-yellow-500",
     preparing: "bg-purple-500/10 text-purple-500",
     ready_for_pickup: "bg-green-500/10 text-green-500",
+    refunded: "bg-blue-500/10 text-blue-400",
     registered: "bg-green-500/10 text-green-500",
     shipped: "bg-cyan-500/10 text-cyan-500",
+    unpaid: "bg-yellow-500/10 text-yellow-500",
   };
 
   return (
@@ -118,7 +139,12 @@ function DashboardComponent() {
         onValueChange={(val) =>
           navigate({
             search: {
-              tab: val as "orders" | "bookings" | "events" | "consignment" | "profile",
+              tab: val as
+                | "orders"
+                | "bookings"
+                | "events"
+                | "consignment"
+                | "profile",
             },
           })
         }
@@ -241,6 +267,12 @@ function DashboardComponent() {
                       >
                         {order.status.replace("_", " ")}
                       </Badge>
+                      <Badge
+                        variant="outline"
+                        className={statusColors[order.paymentStatus] ?? ""}
+                      >
+                        Payment: {order.paymentStatus.replaceAll("_", " ")}
+                      </Badge>
                     </div>
                     <span className="text-sm text-muted-foreground">
                       {order.createdAt
@@ -259,6 +291,17 @@ function DashboardComponent() {
                       ${order.total.toFixed(2)}
                     </span>
                   </div>
+                  {order.refundedAmount > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      Refunded ${order.refundedAmount.toFixed(2)} to your
+                      original payment method.
+                    </p>
+                  )}
+                  {order.paymentFailureReason && (
+                    <p className="text-xs text-amber-300">
+                      {order.paymentFailureReason}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -376,9 +419,7 @@ function DashboardComponent() {
                       <span className="font-medium text-foreground">
                         {describedItems.length} item
                         {describedItems.length === 1 ? "" : "s"} ·{" "}
-                        {submission.type === "mailin"
-                          ? "Mail-in"
-                          : "Drop-off"}
+                        {submission.type === "mailin" ? "Mail-in" : "Drop-off"}
                       </span>
                       <Badge
                         variant="outline"
@@ -389,9 +430,7 @@ function DashboardComponent() {
                     </div>
                     <ul className="text-sm text-muted-foreground space-y-1">
                       {describedItems.map((item, index) => (
-                        <li key={index}>
-                          {item.description}
-                        </li>
+                        <li key={index}>{item.description}</li>
                       ))}
                     </ul>
                     {submission.offerStatus === "pending" &&

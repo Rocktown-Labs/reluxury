@@ -7,13 +7,13 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import RequiredMark from "@/components/required-mark";
 import { mergeGuestCartIntoUserCart } from "@/functions/cart";
 import { getUser } from "@/functions/get-user";
 import { verifyTurnstile } from "@/functions/turnstile";
 import { authClient } from "@/lib/auth-client";
 import { clearGuestCart, getGuestCart } from "@/lib/guest-cart";
 import { queryClient } from "@/lib/query-client";
-import RequiredMark from "@/components/required-mark";
 
 import GoogleIcon from "./google-icon";
 import Loader from "./loader";
@@ -49,7 +49,8 @@ export default function SignInForm({
       return;
     }
     const session = await getUser();
-    if (session?.user.role === "admin") {
+    const staffRole = session?.staff?.isActive ? session.staff.role : null;
+    if (staffRole === "owner" || staffRole === "admin") {
       await navigate({ to: "/admin" });
     } else {
       await navigate({ to: "/dashboard" });

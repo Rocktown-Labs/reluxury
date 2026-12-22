@@ -10,10 +10,11 @@
     "destroy": "alchemy destroy"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.0.0-rc.117",
-    "@effect/platform-node": "4.0.0-rc.117",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-node": "4.2.1",
     "dotenv": "^17.4.2",
-    "effect": "4.0.0-rc.117",
+    "effect": "4.2.1",
     "zod": "catalog:"
   },
   "devDependencies": {

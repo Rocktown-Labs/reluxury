@@ -1,3 +1,4 @@
+import { sendAppEmail } from "@reluxury/auth/mail";
 import { createDb, readBusinessContact } from "@reluxury/db";
 import { intakeSubmissions, intakePhotos } from "@reluxury/db/schema";
 import { env } from "@reluxury/env/server";
@@ -8,7 +9,6 @@ import {
   intakeOfferResponseHtml,
   intakeReceivedHtml,
   intakeSubmittedHtml,
-  sendViaResend,
 } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
 import { eq, desc, and } from "drizzle-orm";
@@ -25,8 +25,8 @@ import {
   normalizePhoneToMasked,
   optionalFlexiblePhoneSchema,
 } from "@/lib/phone";
-import { requireStaffPermission } from "@/lib/staff-auth";
 import { shippo } from "@/lib/shippo";
+import { requireStaffPermission } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
 const INTAKE_IMAGE_MIME_TYPES = new Set([
@@ -134,9 +134,7 @@ export const submitIntake = createServerFn({ method: "POST" })
     const db = createDb();
     const id = crypto.randomUUID();
     await db.insert(intakeSubmissions).values({
-      appointmentAt: data.appointmentAt
-        ? new Date(data.appointmentAt)
-        : null,
+      appointmentAt: data.appointmentAt ? new Date(data.appointmentAt) : null,
       contactEmail: data.contactEmail,
       contactName: data.contactName,
       id,
@@ -176,8 +174,7 @@ export const submitIntake = createServerFn({ method: "POST" })
     }
     const business = await readBusinessContact(db);
     try {
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
+      await sendAppEmail({
         from: EMAIL_FROM.intake,
         html: intakeSubmittedHtml({
           business,
@@ -185,6 +182,7 @@ export const submitIntake = createServerFn({ method: "POST" })
           itemCount: data.items.length,
           type: data.type,
         }),
+        kind: "intake.submitted_confirmation",
         subject: "We received your consignment submission",
         to: data.contactEmail,
       });
@@ -314,8 +312,7 @@ export const adminReviewIntake = createServerFn({ method: "POST" })
       ? new Date(data.appointmentAt)
       : submission.appointmentAt;
     try {
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
+      await sendAppEmail({
         from: EMAIL_FROM.intake,
         html: intakeDecisionHtml({
           adminNote: data.adminNotes,
@@ -330,6 +327,7 @@ export const adminReviewIntake = createServerFn({ method: "POST" })
           decision: data.decision,
           offerAmount: data.offerAmount,
         }),
+        kind: "intake.decision",
         subject:
           data.decision === "approved"
             ? "Good news about your consignment submission"
@@ -364,7 +362,10 @@ export const adminGetIntakeRates = createServerFn({ method: "POST" })
     if (submission.type !== "mailin") {
       throw new Error("Only mail-in submissions need a shipping label");
     }
-    if (submission.status !== "approved" && submission.status !== "label_sent") {
+    if (
+      submission.status !== "approved" &&
+      submission.status !== "label_sent"
+    ) {
       throw new Error("Approve the submission before buying a label");
     }
     const shipFrom = submission.shipFromAddress
@@ -389,7 +390,11 @@ export const adminGetIntakeRates = createServerFn({ method: "POST" })
         success: false as const,
       };
     }
-    const rates = await shippo.getRates(recipient, { ...INBOUND_PARCEL }, sender);
+    const rates = await shippo.getRates(
+      recipient,
+      { ...INBOUND_PARCEL },
+      sender
+    );
     return { messages: [], rates, success: true as const };
   });
 
@@ -414,7 +419,10 @@ export const adminPurchaseIntakeLabel = createServerFn({ method: "POST" })
     if (submission.type !== "mailin") {
       throw new Error("Only mail-in submissions need a shipping label");
     }
-    if (submission.status !== "approved" && submission.status !== "label_sent") {
+    if (
+      submission.status !== "approved" &&
+      submission.status !== "label_sent"
+    ) {
       throw new Error("Approve the submission before buying a label");
     }
     const transaction = await shippo.purchaseLabel(data.rateObjectId);
@@ -444,8 +452,7 @@ export const adminPurchaseIntakeLabel = createServerFn({ method: "POST" })
     });
     const business = await readBusinessContact();
     try {
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
+      await sendAppEmail({
         from: EMAIL_FROM.intake,
         html: intakeLabelReadyHtml({
           business,
@@ -454,6 +461,7 @@ export const adminPurchaseIntakeLabel = createServerFn({ method: "POST" })
           labelUrl: transaction.labelUrl,
           trackingNumber: transaction.trackingNumber,
         }),
+        kind: "intake.label_ready",
         subject: "Your ReLUXURY shipping label is ready",
         to: submission.contactEmail,
       });
@@ -507,13 +515,13 @@ export const adminMarkIntakeReceived = createServerFn({ method: "POST" })
       .where(eq(intakeSubmissions.id, id));
     const business = await readBusinessContact();
     try {
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
+      await sendAppEmail({
         from: EMAIL_FROM.intake,
         html: intakeReceivedHtml({
           business,
           customerName: submission.contactName,
         }),
+        kind: "intake.received",
         subject: "Your consignment items arrived",
         to: submission.contactEmail,
       });

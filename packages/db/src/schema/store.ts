@@ -5,6 +5,7 @@ import {
   integer,
   index,
   real,
+  uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 import { user } from "./auth";
@@ -133,7 +134,26 @@ export const orders = sqliteTable(
     notes: text("notes"),
     orderNumber: text("order_number").notNull().unique(),
     paidAt: integer("paid_at", { mode: "timestamp_ms" }),
+    paymentFailureReason: text("payment_failure_reason"),
+    paymentStatus: text("payment_status", {
+      enum: [
+        "unpaid",
+        "paid",
+        "partially_refunded",
+        "refunded",
+        "failed",
+        "cancelled",
+      ],
+    })
+      .default("unpaid")
+      .notNull(),
     phone: text("phone"),
+    refundedAmount: real("refunded_amount").default(0).notNull(),
+    reservationStatus: text("reservation_status", {
+      enum: ["reserved", "committed", "released"],
+    })
+      .default("reserved")
+      .notNull(),
     shippingAddress: text("shipping_address"),
     shippingCost: real("shipping_cost").default(0).notNull(),
     shippingLabelUrl: text("shipping_label_url"),
@@ -152,6 +172,13 @@ export const orders = sqliteTable(
     })
       .default("pending")
       .notNull(),
+    stripeCheckoutExpiresAt: integer("stripe_checkout_expires_at", {
+      mode: "timestamp_ms",
+    }),
+    stripeCheckoutSessionId: text("stripe_checkout_session_id"),
+    stripeCheckoutUrl: text("stripe_checkout_url"),
+    stripePaymentIntentId: text("stripe_payment_intent_id"),
+    stripeRefundId: text("stripe_refund_id"),
     subtotal: real("subtotal").notNull(),
     tax: real("tax").default(0).notNull(),
     total: real("total").notNull(),
@@ -165,14 +192,61 @@ export const orders = sqliteTable(
   (table) => [
     index("orders_user_idx").on(table.userId),
     index("orders_status_idx").on(table.status),
+    index("orders_payment_status_idx").on(table.paymentStatus),
+    uniqueIndex("orders_stripe_checkout_session_idx").on(
+      table.stripeCheckoutSessionId
+    ),
   ]
 );
 
 export const ordersRelations = relations(orders, ({ one, many }) => ({
   items: many(orderItems),
+  refunds: many(orderRefunds),
   user: one(user, {
     fields: [orders.userId],
     references: [user.id],
+  }),
+}));
+
+export const orderRefunds = sqliteTable(
+  "order_refunds",
+  {
+    amountCents: integer("amount_cents").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    id: text("id").primaryKey(),
+    lastError: text("last_error"),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    refundKey: text("refund_key").notNull(),
+    status: text("status", {
+      enum: ["pending", "succeeded", "failed"],
+    })
+      .default("pending")
+      .notNull(),
+    stripeRefundId: text("stripe_refund_id"),
+    stripeStatus: text("stripe_status"),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("order_refunds_order_idx").on(table.orderId),
+    uniqueIndex("order_refunds_order_refund_key_idx").on(
+      table.orderId,
+      table.refundKey
+    ),
+    uniqueIndex("order_refunds_stripe_refund_idx").on(table.stripeRefundId),
+  ]
+);
+
+export const orderRefundsRelations = relations(orderRefunds, ({ one }) => ({
+  order: one(orders, {
+    fields: [orderRefunds.orderId],
+    references: [orders.id],
   }),
 }));
 
@@ -296,13 +370,23 @@ export const eventRegistrations = sqliteTable(
       .references(() => events.id, { onDelete: "cascade" }),
     id: text("id").primaryKey(),
     notes: text("notes"),
+    orderId: text("order_id").references(() => orders.id, {
+      onDelete: "cascade",
+    }),
     paymentStatus: text("payment_status", {
-      enum: ["pending", "paid", "refunded", "waived"],
+      enum: ["pending", "paid", "refunded", "waived", "failed"],
     })
       .default("pending")
       .notNull(),
+    seats: integer("seats").notNull().default(1),
     status: text("status", {
-      enum: ["registered", "attended", "cancelled", "no_show"],
+      enum: [
+        "pending_payment",
+        "registered",
+        "attended",
+        "cancelled",
+        "no_show",
+      ],
     })
       .default("registered")
       .notNull(),
@@ -313,6 +397,7 @@ export const eventRegistrations = sqliteTable(
   (table) => [
     index("event_registrations_event_idx").on(table.eventId),
     index("event_registrations_user_idx").on(table.userId),
+    index("event_registrations_order_idx").on(table.orderId),
   ]
 );
 
@@ -416,3 +501,40 @@ export const storeSettings = sqliteTable("store_settings", {
 });
 
 export const storeRelations = relations(storeSettings, () => ({}));
+
+export const paymentWebhookEvents = sqliteTable("payment_webhook_events", {
+  id: text("id").primaryKey(),
+  liveMode: integer("live_mode", { mode: "boolean" }).default(false).notNull(),
+  processedAt: integer("processed_at", { mode: "timestamp_ms" })
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+    .notNull(),
+  type: text("type").notNull(),
+});
+
+export const notificationOutbox = sqliteTable(
+  "notification_outbox",
+  {
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    dedupeKey: text("dedupe_key").notNull(),
+    html: text("html").notNull(),
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, {
+        onDelete: "cascade",
+      }),
+    recipient: text("recipient").notNull(),
+    status: text("status").default("captured").notNull(),
+    subject: text("subject").notNull(),
+  },
+  (table) => [
+    index("notification_outbox_order_idx").on(table.orderId),
+    uniqueIndex("notification_outbox_order_dedupe_idx").on(
+      table.orderId,
+      table.dedupeKey
+    ),
+  ]
+);

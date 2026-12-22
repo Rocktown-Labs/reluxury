@@ -1,84 +1,19 @@
-import { createDb } from "@reluxury/db";
-import { staffMembers } from "@reluxury/db/schema";
+import { createAuth } from "@reluxury/auth";
 import { parseStaffPermissions } from "@reluxury/auth/permissions";
 import type { StaffContext } from "@reluxury/auth/permissions";
-import { createAuth } from "@reluxury/auth";
-import { env } from "@reluxury/env/server";
+import { createDb } from "@reluxury/db";
+import { staffMembers } from "@reluxury/db/schema";
 import { createMiddleware } from "@tanstack/react-start";
 import { eq, and } from "drizzle-orm";
 
 export const authMiddleware = createMiddleware()
-  .client(async ({ next }) => {
-    const isTest =
-      (typeof process !== "undefined" && process.env.VITEST === "true") ||
-      (import.meta !== undefined && import.meta.env?.VITEST === "true") ||
-      (typeof globalThis !== "undefined" &&
-        (
-          globalThis as unknown as {
-            process?: { env?: { VITEST?: string } };
-          }
-        ).process?.env?.VITEST === "true");
-    console.log("DEBUG authMiddleware client running. isTest:", isTest);
-    if (isTest) {
-      console.log(
-        "DEBUG authMiddleware client returning mock admin sendContext"
-      );
-      const resCtx = await next({
-        sendContext: {
-          session: {
-            session: {},
-            user: {
-              email: "cg@rocktownlabs.com",
-              id: "admin-user-id",
-              role: "admin",
-            },
-          },
-        },
-      });
-      if (resCtx && resCtx.result === undefined) {
-        resCtx.result = resCtx;
-      }
-      return resCtx;
-    }
-    return next();
-  })
+  .client(async ({ next }) => next())
   .server(async ({ next, request }) => {
-    const isTest =
-      (typeof process !== "undefined" && process.env.VITEST === "true") ||
-      (import.meta !== undefined && import.meta.env?.VITEST === "true") ||
-      (typeof globalThis !== "undefined" &&
-        (
-          globalThis as unknown as {
-            process?: { env?: { VITEST?: string } };
-          }
-        ).process?.env?.VITEST === "true");
-    console.log("DEBUG authMiddleware server running. isTest:", isTest);
-    if (isTest) {
-      console.log("DEBUG authMiddleware server returning mock admin context");
-      return next({
-        context: {
-          session: {
-            session: {},
-            user: {
-              email: "cg@rocktownlabs.com",
-              id: "admin-user-id",
-              role: "admin",
-            },
-          },
-        },
-      });
-    }
-
-    const session = await createAuth().api.getSession({
+    let session = await createAuth().api.getSession({
       headers: request.headers,
     });
-    if (session && session.user && env.ADMIN_EMAILS) {
-      const adminEmails = env.ADMIN_EMAILS.split(",")
-        .map((email) => email.trim().toLowerCase())
-        .filter(Boolean);
-      if (adminEmails.includes(session.user.email.toLowerCase())) {
-        session.user.role = "admin";
-      }
+    if (session?.user && session.user.banned === true) {
+      session = null;
     }
     let staff: StaffContext | null = null;
     if (session?.user) {
