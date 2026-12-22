@@ -30,6 +30,14 @@ export const ProductImages = Cloudflare.R2.Bucket(
   }))
 );
 
+export const OnboardingMedia = Cloudflare.R2.Bucket(
+  "onboarding-media",
+  Stack.useSync((stack) => ({
+    name: `reluxury-onboarding-media-${stack.stage}`,
+    publicAccess: false,
+  }))
+);
+
 export const Web = Cloudflare.Website.Vite(
   "web",
   Stack.useSync((stack) => {
@@ -81,6 +89,7 @@ export const Web = Cloudflare.Website.Vite(
           Config.withDefault(Redacted.make(""))
         ),
         MAIL_MODE: isProd ? "cloudflare" : "capture",
+        ONBOARDING_MEDIA: OnboardingMedia,
         PRODUCT_IMAGES: ProductImages,
         // Static per-stage fallback: resolving the live r2.dev hostname via
         // Output.fromEffect breaks plan diffing on this beta, and the prod

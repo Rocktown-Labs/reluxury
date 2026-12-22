@@ -62,6 +62,7 @@ import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
 import StaffManagement from "@/components/admin/staff-management";
 import CalendarAdmin from "@/components/calendar-admin";
+import { GuidedOnboarding } from "@/components/guided-onboarding";
 import RequiredMark from "@/components/required-mark";
 import {
   adminGetStats,
@@ -167,6 +168,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   dashboard: null,
   events: "workshops.manage",
   intake: "intake.manage",
+  onboarding: "settings.manage",
   orders: "orders.manage",
   products: "products.manage",
   promotions: "marketing.manage",
@@ -276,6 +278,7 @@ export const Route = createFileRoute("/admin")({
           : ((session?.staff as { permissions?: string[] } | undefined)
               ?.permissions ?? []),
         role: staffRole ?? null,
+        staffId: session?.staff?.id ?? "",
         title:
           (session?.staff as { title?: string | null } | undefined)?.title ??
           null,
@@ -442,6 +445,9 @@ function AdminDashboard() {
       loaderData.viewer.permissions);
 
   const canSeeTab = (value: string) => {
+    if (value === "onboarding") {
+      return isFullAdmin;
+    }
     const required = TAB_PERMISSIONS[value];
     return !required || isFullAdmin || myPermissions.includes(required);
   };
@@ -580,6 +586,7 @@ function AdminDashboard() {
     { icon: Megaphone, label: "Promotions", value: "promotions" },
     { icon: ShieldCheck, label: "Staff", value: "staff" },
     { icon: Settings, label: "Settings", value: "settings" },
+    { icon: Sparkles, label: "Onboarding", value: "onboarding" },
   ];
 
   const visibleTabs = tabs.filter((tab) => canSeeTab(tab.value));
@@ -633,7 +640,6 @@ function AdminDashboard() {
       >
         <div className="space-y-8">
           <div className="hidden lg:flex items-center gap-2 pb-4 border-b border-gold/10">
-            <Sparkles className="h-5 w-5 text-gold shrink-0" />
             <span className="font-display text-xl font-semibold tracking-[0.15em] text-gold">
               ReLUXURY
             </span>
@@ -703,9 +709,32 @@ function AdminDashboard() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 p-4 lg:p-8 space-y-6">
-        {businessSetup && !businessSetup.done && contact && (
-          <BusinessSetupPrompt contact={contact} />
+        {isFullAdmin &&
+          viewer.role === "owner" &&
+          activeTab === "dashboard" && (
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-gold/20 bg-gold/5 p-5">
+              <div>
+                <h2 className="font-display text-xl">Set up your store</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Continue your private launch checklist.
+                </p>
+              </div>
+              <Button onClick={() => selectTab("onboarding")} variant="outline">
+                Open checklist
+              </Button>
+            </section>
+          )}
+        {activeTab === "onboarding" && isFullAdmin && (
+          <GuidedOnboarding
+            onNavigate={selectTab}
+            viewerKey={loaderData.viewer.staffId}
+          />
         )}
+        {viewer.role !== "owner" &&
+          activeTab !== "onboarding" &&
+          businessSetup &&
+          !businessSetup.done &&
+          contact && <BusinessSetupPrompt contact={contact} />}
         <div className="space-y-6">
           <AdminTabContent
             activeTab={activeTab}
