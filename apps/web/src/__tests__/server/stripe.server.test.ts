@@ -7,6 +7,7 @@ const hoisted = vi.hoisted(() => ({
 
 vi.mock("@reluxury/env/server", () => ({ env: hoisted.env }));
 
+import { parseCheckoutSearch } from "@/lib/checkout-search";
 import {
   assertStripeTestKey,
   buildStripeCheckoutLineItems,
@@ -391,5 +392,28 @@ describe("Stripe API client", () => {
     expect(refundForm.get("payment_intent")).toBe("pi_test_1");
     expect(refundForm.get("metadata[orderId]")).toBe("ord_1");
     expect(refundForm.get("reason")).toBe("requested_by_customer");
+  });
+});
+
+describe("Checkout return search parsing", () => {
+  it("coerces router-parsed numbers and booleans from Stripe return URLs", () => {
+    expect(
+      parseCheckoutSearch({
+        orderId: "order-123",
+        session_id: "cs_test_123",
+        success: 1,
+      })
+    ).toEqual({
+      orderId: "order-123",
+      session_id: "cs_test_123",
+      success: "1",
+    });
+    expect(
+      parseCheckoutSearch({ canceled: 1, orderId: "order-123", unknown: "x" })
+    ).toEqual({
+      canceled: "1",
+      orderId: "order-123",
+    });
+    expect(parseCheckoutSearch({})).toEqual({});
   });
 });

@@ -22,6 +22,7 @@ import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
 import { cancelCheckout, syncCheckoutSession } from "@/functions/payments";
 import { getProductsByIds } from "@/functions/store";
 import { authClient } from "@/lib/auth-client";
+import { parseCheckoutSearch } from "@/lib/checkout-search";
 import {
   clearGuestCart,
   getGuestCart,
@@ -38,15 +39,7 @@ export const Route = createFileRoute("/checkout")({
     const cartItems = await getCart();
     return { cartItems };
   },
-  validateSearch: (search) =>
-    z
-      .object({
-        canceled: z.string().optional(),
-        orderId: z.string().optional(),
-        session_id: z.string().optional(),
-        success: z.string().optional(),
-      })
-      .parse(search),
+  validateSearch: (search) => parseCheckoutSearch(search),
 });
 
 interface CheckoutItem {
