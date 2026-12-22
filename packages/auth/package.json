@@ -11,6 +11,7 @@
   },
   "scripts": {},
   "dependencies": {
+    "@better-auth/stripe": "catalog:",
     "@reluxury/db": "workspace:*",
     "@reluxury/env": "workspace:*",
     "@reluxury/transactional": "workspace:*",

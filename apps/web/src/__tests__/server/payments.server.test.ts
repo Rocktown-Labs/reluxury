@@ -375,10 +375,11 @@ async function queryAll<T>(sql: string, ...params: unknown[]): Promise<T[]> {
 
 async function seedUser(id = "buyer") {
   await run(
-    "insert into user(id,name,email) values(?,?,?)",
+    "insert into user(id,name,email,stripe_customer_id) values(?,?,?,?)",
     id,
     "QA Buyer",
-    `${id}@example.invalid`
+    `${id}@example.invalid`,
+    `cus_${id}`
   );
 }
 
@@ -691,7 +692,8 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     );
     const body = sessionCall?.body;
     expect(body?.get("mode")).toBe("payment");
-    expect(body?.get("customer_email")).toBe("buyer@example.invalid");
+    expect(body?.get("customer")).toBe("cus_buyer");
+    expect(body?.get("customer_email")).toBeNull();
     expect(body?.get("client_reference_id")).toBe(placed.orderId);
     expect(body?.get("metadata[orderId]")).toBe(placed.orderId);
     expect(body?.get("metadata[orderNumber]")).toBe(placed.orderNumber);

@@ -14,29 +14,36 @@ import {
   alterationBookings,
 } from "./store";
 
-export const user = sqliteTable("user", {
-  banExpires: integer("ban_expires", { mode: "timestamp_ms" }),
-  banReason: text("ban_reason"),
-  banned: integer("banned", { mode: "boolean" }).default(false).notNull(),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
-    .notNull(),
-  email: text("email").notNull().unique(),
-  emailVerified: integer("email_verified", { mode: "boolean" })
-    .default(false)
-    .notNull(),
-  id: text("id").primaryKey(),
-  image: text("image"),
-  name: text("name").notNull(),
-  phone: text("phone"),
-  role: text("role", { enum: ["customer", "admin"] })
-    .default("customer")
-    .notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
-    .$onUpdate(() => /* @__PURE__ */ new Date())
-    .notNull(),
-});
+export const user = sqliteTable(
+  "user",
+  {
+    banExpires: integer("ban_expires", { mode: "timestamp_ms" }),
+    banReason: text("ban_reason"),
+    banned: integer("banned", { mode: "boolean" }).default(false).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    email: text("email").notNull().unique(),
+    emailVerified: integer("email_verified", { mode: "boolean" })
+      .default(false)
+      .notNull(),
+    id: text("id").primaryKey(),
+    image: text("image"),
+    name: text("name").notNull(),
+    phone: text("phone"),
+    role: text("role", { enum: ["customer", "admin"] })
+      .default("customer")
+      .notNull(),
+    stripeCustomerId: text("stripe_customer_id"),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_stripe_customer_id_unique").on(table.stripeCustomerId),
+  ]
+);
 
 export const session = sqliteTable(
   "session",

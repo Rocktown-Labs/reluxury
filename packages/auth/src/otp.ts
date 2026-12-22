@@ -26,6 +26,7 @@ import {
   OTP_TTL_SECONDS,
 } from "./otp-shared";
 import { getPermissionsForRole } from "./permissions";
+import { provisionStripeCustomerSafely } from "./stripe";
 
 const OTP_REQUEST_WINDOW_SECONDS = 15 * 60;
 const OTP_MAX_REQUESTS_PER_EMAIL = 5;
@@ -379,6 +380,20 @@ async function sendWelcomeEmailOnce(email: string, name: string) {
   }
 }
 
+async function getActiveStaffRole(
+  db: AuthDb,
+  userId: string
+): Promise<string | null> {
+  const [row] = await db
+    .select({ role: staffMembers.role })
+    .from(staffMembers)
+    .where(
+      and(eq(staffMembers.userId, userId), eq(staffMembers.isActive, true))
+    )
+    .limit(1);
+  return row?.role ?? null;
+}
+
 export const requestOtp = createAuthEndpoint(
   "/passwordless/request-otp",
   {
@@ -659,14 +674,13 @@ export const verifyOtp = createAuthEndpoint(
       ? "admin"
       : (user.role ?? "customer");
 
-    const activeStaff = await db
-      .select({ role: staffMembers.role })
-      .from(staffMembers)
-      .where(
-        and(eq(staffMembers.userId, user.id), eq(staffMembers.isActive, true))
-      )
-      .limit(1);
-    const staffRole = activeStaff[0]?.role ?? null;
+    await provisionStripeCustomerSafely(db, {
+      email: user.email,
+      id: user.id,
+      name: user.name ?? null,
+    });
+
+    const staffRole = await getActiveStaffRole(db, user.id);
     const session = await ctx.context.internalAdapter.createSession(
       user.id,
       false
