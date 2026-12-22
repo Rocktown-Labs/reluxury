@@ -9,16 +9,20 @@ vi.mock("@reluxury/env/server", () => ({ env: hoisted.env }));
 
 import { parseCheckoutSearch } from "@/lib/checkout-search";
 import {
+  assertStripeKey,
   assertStripeTestKey,
   buildStripeCheckoutLineItems,
   createStripeCheckoutSession,
   createStripeRefund,
   expireStripeCheckoutSession,
   getStripeAppUrl,
+  getStripeMode,
   getStripeSecretKey,
   getStripeWebhookSecret,
   isDefinitiveStripeRejection,
   isStripeConfigured,
+  isStripeEventModeAllowed,
+  isStripeLiveKey,
   listStripeRefunds,
   retrieveStripeCheckoutSession,
   signStripeWebhookPayload,
@@ -73,6 +77,46 @@ describe("Stripe configuration and test-mode guard", () => {
     expect(() => assertStripeTestKey("pk_test_public")).toThrow(
       "Stripe test secret key is required"
     );
+  });
+
+  it("only enables live Stripe for live keys in live mode", () => {
+    resetEnv({ STRIPE_MODE: "live", STRIPE_SECRET_KEY: "rk_live_restricted" });
+    expect(getStripeMode()).toBe("live");
+    expect(isStripeLiveKey("rk_live_restricted")).toBe(true);
+    expect(isStripeLiveKey("sk_live_secret")).toBe(true);
+    expect(isStripeLiveKey(TEST_KEY)).toBe(false);
+    expect(isStripeConfigured()).toBe(true);
+    expect(() => assertStripeKey("rk_live_restricted")).not.toThrow();
+    expect(() => assertStripeKey(TEST_KEY)).toThrow(
+      "Stripe live secret key is required in live mode"
+    );
+    expect(() => assertStripeKey("pk_live_public")).toThrow(
+      "Stripe live secret key is required in live mode"
+    );
+
+    resetEnv({ STRIPE_MODE: "live", STRIPE_SECRET_KEY: TEST_KEY });
+    expect(isStripeConfigured()).toBe(false);
+
+    resetEnv({ STRIPE_MODE: "live" });
+    expect(isStripeConfigured()).toBe(false);
+  });
+
+  it("keeps non-live stages on test keys and test-mode events only", () => {
+    resetEnv({ STRIPE_SECRET_KEY: TEST_KEY });
+    expect(getStripeMode()).toBe("test");
+    expect(isStripeConfigured()).toBe(true);
+    expect(() => assertStripeKey(TEST_KEY)).not.toThrow();
+    expect(() => assertStripeKey("sk_live_secret")).toThrow(
+      "Stripe test secret key is required"
+    );
+    expect(isStripeEventModeAllowed(false)).toBe(true);
+    expect(isStripeEventModeAllowed()).toBe(true);
+    expect(isStripeEventModeAllowed(true)).toBe(false);
+
+    resetEnv({ STRIPE_MODE: "live" });
+    expect(isStripeEventModeAllowed(true)).toBe(true);
+    expect(isStripeEventModeAllowed(false)).toBe(false);
+    expect(isStripeEventModeAllowed()).toBe(false);
   });
 
   it("reads the webhook secret and resolves the app URL", () => {
@@ -323,6 +367,23 @@ describe("Stripe API client", () => {
       "Stripe is not configured"
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends live keys in live mode", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ id: "cs_live_1" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    resetEnv({ STRIPE_MODE: "live", STRIPE_SECRET_KEY: "sk_live_unit" });
+    await expect(
+      retrieveStripeCheckoutSession("cs_live_1")
+    ).resolves.toMatchObject({ id: "cs_live_1" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0]?.[1] as
+      | { headers?: Record<string, string> }
+      | undefined;
+    expect(init?.headers?.Authorization).toBe("Bearer sk_live_unit");
   });
 
   it("surfaces Stripe API errors with status and message", async () => {

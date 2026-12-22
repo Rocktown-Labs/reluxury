@@ -59,13 +59,49 @@ export function isStripeTestKey(key: string): boolean {
   return key.startsWith("sk_test_") || key.startsWith("rk_test_");
 }
 
-export function isStripeConfigured(): boolean {
-  return isStripeTestKey(getStripeSecretKey());
+export function isStripeLiveKey(key: string): boolean {
+  return key.startsWith("sk_live_") || key.startsWith("rk_live_");
 }
 
 /**
- * This rollout is test-mode only. Refuse live keys before any Stripe request is
- * made so a misconfigured deployment cannot charge real cards.
+ * Production is the only stage allowed to talk to live Stripe. Preview and
+ * local stages must never be able to charge real cards, and production must
+ * never silently fall back to test mode.
+ */
+export function getStripeMode(): "live" | "test" {
+  return runtimeEnv().STRIPE_MODE === "live" ? "live" : "test";
+}
+
+export function isStripeConfigured(): boolean {
+  const key = getStripeSecretKey();
+  return getStripeMode() === "live"
+    ? isStripeLiveKey(key)
+    : isStripeTestKey(key);
+}
+
+/**
+ * Refuse a key whose mode does not match the stage before any Stripe request
+ * is made. Production requires a live key; every other stage requires a test
+ * key.
+ */
+export function assertStripeKey(key: string): void {
+  if (getStripeMode() === "live") {
+    if (!isStripeLiveKey(key)) {
+      throw new Error("Stripe live secret key is required in live mode");
+    }
+    return;
+  }
+  assertStripeTestKey(key);
+}
+
+export function isStripeEventModeAllowed(livemode?: boolean): boolean {
+  const live = livemode === true;
+  return getStripeMode() === "live" ? live : !live;
+}
+
+/**
+ * Test-key guard retained for callers that must stay in test mode regardless
+ * of stage (for example test helpers).
  */
 export function assertStripeTestKey(key: string): void {
   if (!isStripeTestKey(key)) {
@@ -173,7 +209,7 @@ async function stripeRequest<T>(
   if (!key) {
     throw new Error("Stripe is not configured");
   }
-  assertStripeTestKey(key);
+  assertStripeKey(key);
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${key}`,

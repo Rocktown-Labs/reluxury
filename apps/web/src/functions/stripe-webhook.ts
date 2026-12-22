@@ -7,7 +7,9 @@ import { dispatchNotificationOutbox } from "@/lib/notifications";
 import { processStripeEvent } from "@/lib/payments";
 import type { StripeWebhookEvent } from "@/lib/payments";
 import {
+  getStripeMode,
   getStripeWebhookSecret,
+  isStripeEventModeAllowed,
   verifyStripeWebhookSignature,
 } from "@/lib/stripe";
 
@@ -39,8 +41,13 @@ export async function handleStripeWebhook(
   if (!event?.id || !event.type || !event.data?.object) {
     return new Response("Invalid event", { status: 400 });
   }
-  if (event.livemode === true) {
-    return new Response("Live mode events are not accepted", { status: 400 });
+  if (!isStripeEventModeAllowed(event.livemode)) {
+    return new Response(
+      getStripeMode() === "live"
+        ? "Test mode events are not accepted in live mode"
+        : "Live mode events are not accepted",
+      { status: 400 }
+    );
   }
 
   const db = requireDb(createDb());
@@ -48,7 +55,7 @@ export async function handleStripeWebhook(
     .insert(paymentWebhookEvents)
     .values({
       id: event.id,
-      liveMode: false,
+      liveMode: event.livemode === true,
       type: event.type,
     })
     .onConflictDoNothing()

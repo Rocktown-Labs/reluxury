@@ -892,6 +892,65 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     expect(await webhookEvent()).toHaveLength(2);
   });
 
+  it("accepts live-mode webhooks only in live mode and records live_mode", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "live-coat",
+      price: 30,
+      quantity: 1,
+      title: "Live Coat",
+    });
+    await addCart("buyer", "live-coat", 1, "cart-live");
+    const placed = await placeOrder("buyer");
+
+    const originalMode = hoisted.env.STRIPE_MODE;
+    hoisted.env.STRIPE_MODE = "live";
+    try {
+      const testEvent = await deliverWebhookRaw({
+        ...checkoutEvent("evt_live_reject_test", "checkout.session.completed", {
+          amount_total: 3000,
+          id: "cs_test_1",
+          metadata: { orderId: placed.orderId },
+          payment_status: "paid",
+        }),
+        livemode: false,
+      });
+      expect(testEvent.status).toBe(400);
+      expect(await testEvent.text()).toBe(
+        "Test mode events are not accepted in live mode"
+      );
+
+      const liveEvent = await deliverWebhookRaw({
+        ...checkoutEvent("evt_live_paid", "checkout.session.completed", {
+          amount_total: 3000,
+          id: "cs_live_1",
+          metadata: { orderId: placed.orderId },
+          payment_intent: "pi_live_1",
+          payment_status: "paid",
+          status: "complete",
+        }),
+        livemode: true,
+      });
+      expect(liveEvent.status).toBe(200);
+      expect(await liveEvent.json()).toEqual({ received: true });
+      expect(
+        await queryAll<{ id: string; live_mode: number }>(
+          "select id, live_mode from payment_webhook_events order by id"
+        )
+      ).toEqual([{ id: "evt_live_paid", live_mode: 1 }]);
+      expect(await getOrder(placed.orderId)).toMatchObject({
+        paymentStatus: "paid",
+        stripePaymentIntentId: "pi_live_1",
+      });
+    } finally {
+      if (originalMode === undefined) {
+        Reflect.deleteProperty(hoisted.env, "STRIPE_MODE");
+      } else {
+        hoisted.env.STRIPE_MODE = originalMode;
+      }
+    }
+  });
+
   it("rolls back the webhook claim on processing failure so Stripe can retry the same event", async () => {
     await seedUser("buyer");
     await seedProduct({
