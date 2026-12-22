@@ -46,6 +46,10 @@ import {
 import { adminRefundOrder } from "@/functions/payments";
 import { adminOrderByIdQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
+import {
+  isTerminalRefundError,
+  refundErrorDisplayMessage,
+} from "@/lib/refund-errors";
 import type { ShippoRate } from "@/lib/shippo";
 
 export const Route = createFileRoute("/admin/orders/$orderId")({
@@ -245,11 +249,11 @@ function AdminOrderDetailComponent() {
       data: { amountCents?: number; orderId: string; refundKey: string };
     }) => adminRefundOrder(variables),
     onError: (err) => {
-      if (err.message?.includes("Start a new refund")) {
+      if (isTerminalRefundError(err)) {
         lastRefundAttemptRef.current = null;
         setRefundKey(crypto.randomUUID());
       }
-      toast.error(err.message || "Failed to refund order payment.");
+      toast.error(refundErrorDisplayMessage(err));
     },
     onSuccess: async () => {
       toast.success("Stripe test refund recorded and notifications captured.");

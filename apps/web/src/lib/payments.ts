@@ -18,7 +18,14 @@ import {
 import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 
+import { auditAction } from "@/lib/audit";
 import type { AppDb } from "@/lib/db";
+import {
+  listStripeRefunds,
+  retrieveStripeRefund,
+  StripeRequestError,
+} from "@/lib/stripe";
+import type { StripeRefund } from "@/lib/stripe";
 import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 
 export interface StripeWebhookEvent {
@@ -100,6 +107,7 @@ interface StripeRefundEntry {
   amount?: number | null;
   id: string;
   metadata?: RefundMetadata | null;
+  status?: string | null;
 }
 
 function normalizeRefundMetadata(value: unknown): RefundMetadata | null {
@@ -134,9 +142,15 @@ function refundEntriesFromCharge(
       amount: typeof record.amount === "number" ? record.amount : null,
       id: record.id,
       metadata: normalizeRefundMetadata(record.metadata),
+      status: typeof record.status === "string" ? record.status : null,
     });
   }
   return entries;
+}
+
+function refundsFromChargeHasMore(object: Record<string, unknown>): boolean {
+  const refunds = object.refunds as { has_more?: unknown } | null | undefined;
+  return refunds?.has_more === true;
 }
 
 function orderIdFromCharge(object: Record<string, unknown>): string | null {
@@ -734,6 +748,102 @@ export async function markOrderPaid(
 
 type RefundClaimRow = typeof orderRefunds.$inferSelect;
 
+export interface RefundListCache {
+  listed: StripeRefund[] | null;
+}
+
+function matchRefundForClaim(
+  refunds: StripeRefund[],
+  claim: Pick<RefundClaimRow, "id" | "refundKey" | "stripeRefundId">
+): StripeRefund | null {
+  return (
+    refunds.find(
+      (candidate) =>
+        candidate.metadata?.claimId === claim.id ||
+        candidate.metadata?.refundKey === claim.refundKey ||
+        (claim.stripeRefundId !== null && candidate.id === claim.stripeRefundId)
+    ) ?? null
+  );
+}
+
+/**
+ * Finds the Stripe refund belonging to a claim, if Stripe already has one.
+ * Claims that carry a Stripe refund id are refreshed directly; otherwise the
+ * PaymentIntent's refunds are matched by the metadata this app attaches.
+ * Callers that resolve several claims without creating refunds can share a
+ * cache so the PaymentIntent's refunds are listed only once.
+ */
+export async function resolveStripeRefundForClaim(
+  order: Pick<OrderRow, "stripePaymentIntentId">,
+  claim: Pick<RefundClaimRow, "id" | "refundKey" | "stripeRefundId">,
+  cache?: RefundListCache
+): Promise<StripeRefund | null> {
+  if (claim.stripeRefundId) {
+    try {
+      return await retrieveStripeRefund(claim.stripeRefundId);
+    } catch (error) {
+      if (!(error instanceof StripeRequestError) || error.status !== 404) {
+        throw error;
+      }
+    }
+  }
+  if (!order.stripePaymentIntentId) {
+    return null;
+  }
+  if (cache?.listed) {
+    return matchRefundForClaim(cache.listed, claim);
+  }
+  const listed = await listStripeRefunds(order.stripePaymentIntentId);
+  if (cache) {
+    cache.listed = listed.data;
+  }
+  return matchRefundForClaim(listed.data, claim);
+}
+
+/**
+ * Before booking a cumulative refund delta, resolve pending claims against
+ * Stripe so a claim's own refund is recorded on the claim rather than being
+ * double-booked as an external refund. List failures throw so the webhook is
+ * retried by Stripe instead of silently skewing the ledger.
+ */
+async function reconcilePendingClaimsFromStripe(
+  db: AppDb,
+  order: OrderRow
+): Promise<OrderRow> {
+  if (!order.stripePaymentIntentId) {
+    return order;
+  }
+  const pending = await db.query.orderRefunds.findMany({
+    where: and(
+      eq(orderRefunds.orderId, order.id),
+      eq(orderRefunds.status, "pending")
+    ),
+  });
+  if (pending.length === 0) {
+    return order;
+  }
+  const listed = await listStripeRefunds(order.stripePaymentIntentId);
+  let latest = order;
+  for (const claim of pending) {
+    const refund = matchRefundForClaim(listed.data, claim);
+    if (!refund) {
+      continue;
+    }
+    const completed = await completeOrderRefundClaim(db, {
+      claimId: claim.id,
+      orderId: order.id,
+      paymentIntentId:
+        refund.payment_intent ?? order.stripePaymentIntentId ?? null,
+      refundId: refund.id,
+      stripeStatus: refund.status,
+    });
+    if (completed.order) {
+      latest = completed.order;
+    }
+  }
+  return latest;
+}
+
 export interface ClaimOrderRefundResult {
   claim: RefundClaimRow;
   created: boolean;
@@ -905,7 +1015,7 @@ export async function failOrderRefundClaim(
   db: AppDb,
   claim: Pick<RefundClaimRow, "id">,
   reason: string,
-  stripeStatus: string = /cancel/i.test(reason) ? "canceled" : "failed"
+  stripeStatus: "canceled" | "failed" = "failed"
 ): Promise<void> {
   await db
     .update(orderRefunds)
@@ -923,6 +1033,7 @@ export async function failOrderRefundClaim(
 export async function completeOrderRefundClaim(
   db: AppDb,
   input: {
+    actorUserId?: string | null;
     claimId: string;
     orderId: string;
     paymentIntentId?: string | null;
@@ -946,16 +1057,21 @@ export async function completeOrderRefundClaim(
   if (!claim || !order) {
     return { order: order ?? null, refunded: false, status: "failed" };
   }
+  const stripeStatus = input.stripeStatus ?? "succeeded";
   if (claim.status === "succeeded") {
     return { order, refunded: false, status: "succeeded" };
   }
-  if (claim.status === "failed") {
+  if (claim.status === "failed" && stripeStatus !== "succeeded") {
     return { order, refunded: false, status: "failed" };
   }
 
-  const stripeStatus = input.stripeStatus ?? "succeeded";
   if (stripeStatus === "failed" || stripeStatus === "canceled") {
-    await failOrderRefundClaim(db, claim, `Stripe refund ${stripeStatus}`);
+    await failOrderRefundClaim(
+      db,
+      claim,
+      `Stripe refund ${stripeStatus}`,
+      stripeStatus
+    );
     return { order, refunded: false, status: "failed" };
   }
   if (stripeStatus !== "succeeded") {
@@ -1006,7 +1122,7 @@ export async function completeOrderRefundClaim(
         and(
           eq(orderRefunds.id, claim.id),
           eq(orderRefunds.orderId, order.id),
-          eq(orderRefunds.status, "pending")
+          inArray(orderRefunds.status, ["pending", "failed"])
         )
       )
       .returning()
@@ -1027,12 +1143,23 @@ export async function completeOrderRefundClaim(
       ? (last[0] as OrderRow)
       : await db.query.orders.findFirst({ where: eq(orders.id, order.id) });
   if (changed && updated) {
-    await captureRefundNotifications(
-      db,
-      updated,
-      claim.amountCents,
-      input.refundId ?? claim.stripeRefundId ?? null
-    );
+    const refundId = input.refundId ?? claim.stripeRefundId ?? null;
+    await captureRefundNotifications(db, updated, claim.amountCents, refundId);
+    // The guarded claim transition is the single place a refund becomes
+    // succeeded, so auditing here records exactly one entry no matter whether
+    // the admin call, webhook, or stale-claim recovery finalized it first.
+    await auditAction({
+      action: "order.refunded",
+      actorUserId: input.actorUserId ?? null,
+      details: {
+        amountCents: claim.amountCents,
+        claimId: claim.id,
+        refundId,
+        refundKey: claim.refundKey,
+      },
+      entityId: order.id,
+      entityType: "order",
+    });
   }
   return { order: updated ?? null, refunded: changed, status: "succeeded" };
 }
@@ -1101,7 +1228,11 @@ async function recordExternalSucceededRefund(
     : `stripe:amount:${amountCents}`;
   const rowId = crypto.randomUUID();
   const nowMs = Date.now();
-  const ledgerSumSql = sql`COALESCE((SELECT SUM(r.amount_cents) FROM order_refunds r WHERE r.order_id = eligible.id AND r.status = 'succeeded'), 0)`;
+  // Cumulative webhooks carry Stripe's total amount_refunded. Pending claims
+  // were already reconciled against Stripe above; subtract succeeded rows plus
+  // any still-pending claim that already points at a Stripe refund, because
+  // that refund may be part of this cumulative total.
+  const ledgerSumSql = sql`COALESCE((SELECT SUM(r.amount_cents) FROM order_refunds r WHERE r.order_id = eligible.id AND (r.status = 'succeeded' OR (r.status = 'pending' AND r.stripe_refund_id IS NOT NULL))), 0)`;
   const amountSql = input.cumulative
     ? sql`(${amountCents} - ${ledgerSumSql})`
     : sql`${amountCents}`;
@@ -1184,11 +1315,22 @@ async function reconcileSingleStripeRefund(
   });
   const stripeStatus = input.stripeStatus ?? "succeeded";
   if (row) {
-    if (row.status === "succeeded" || row.status === "failed") {
+    if (row.status === "succeeded") {
+      return order;
+    }
+    // A failed claim is terminal for failed/canceled statuses, but if Stripe
+    // later confirms the refund succeeded (for example after an ambiguous
+    // error or a stale-claim race) the ledger must be reconciled to match.
+    if (row.status === "failed" && stripeStatus !== "succeeded") {
       return order;
     }
     if (stripeStatus === "failed" || stripeStatus === "canceled") {
-      await failOrderRefundClaim(db, row, `Stripe refund ${stripeStatus}`);
+      await failOrderRefundClaim(
+        db,
+        row,
+        `Stripe refund ${stripeStatus}`,
+        stripeStatus
+      );
       return order;
     }
     if (stripeStatus !== "succeeded") {
@@ -1236,6 +1378,7 @@ export async function reconcileStripeRefundEvent(
     refundId?: string | null;
     refundMetadata?: RefundMetadata | null;
     refunds?: StripeRefundEntry[];
+    refundsTruncated?: boolean;
     stripeStatus?: string | null;
   }
 ): Promise<OrderRow | null> {
@@ -1258,7 +1401,7 @@ export async function reconcileStripeRefundEvent(
   const haveAllAmounts =
     entries.length > 0 &&
     entries.every((entry) => typeof entry.amount === "number");
-  if (haveAllAmounts) {
+  if (haveAllAmounts && input.refundsTruncated !== true) {
     let latest = order;
     for (const entry of entries) {
       latest = await reconcileSingleStripeRefund(db, latest, {
@@ -1267,20 +1410,47 @@ export async function reconcileStripeRefundEvent(
         paymentIntentId: input.paymentIntentId,
         refundId: entry.id,
         refundMetadata: entry.metadata ?? null,
-        stripeStatus: "succeeded",
+        stripeStatus: entry.status ?? "succeeded",
       });
     }
     return latest;
   }
 
+  // Cumulative events carry Stripe's total amount_refunded rather than one
+  // refund. Resolve pending claims against Stripe first, then book only the
+  // remainder that is not already represented in the ledger (succeeded rows
+  // plus pending claims already linked to a Stripe refund).
+  if (input.cumulative) {
+    const reconciledOrder = await reconcilePendingClaimsFromStripe(db, order);
+    const candidateRefundId = input.refundId ?? entries[0]?.id ?? null;
+    let externalRefundId: string | null = candidateRefundId;
+    if (candidateRefundId) {
+      const existing = await db.query.orderRefunds.findFirst({
+        where: and(
+          eq(orderRefunds.orderId, reconciledOrder.id),
+          eq(orderRefunds.stripeRefundId, candidateRefundId)
+        ),
+      });
+      if (existing) {
+        externalRefundId = null;
+      }
+    }
+    return recordExternalSucceededRefund(db, reconciledOrder, {
+      amountCents: input.amountCents,
+      cumulative: true,
+      paymentIntentId: input.paymentIntentId,
+      refundId: externalRefundId,
+    });
+  }
+
   const metadata = input.refundMetadata ?? entries[0]?.metadata ?? null;
   return reconcileSingleStripeRefund(db, order, {
     amountCents: input.amountCents,
-    cumulative: input.cumulative,
+    cumulative: false,
     paymentIntentId: input.paymentIntentId,
     refundId: input.refundId ?? entries[0]?.id ?? null,
     refundMetadata: metadata,
-    stripeStatus: input.stripeStatus ?? "succeeded",
+    stripeStatus: input.stripeStatus ?? entries[0]?.status ?? "succeeded",
   });
 }
 
@@ -1345,6 +1515,7 @@ export async function processStripeEvent(
         paymentIntentId: stripeId(object.payment_intent),
         refundId: refundIdFromCharge(object),
         refunds: refundEntriesFromCharge(object),
+        refundsTruncated: refundsFromChargeHasMore(object),
       });
       return;
     }

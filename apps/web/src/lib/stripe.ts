@@ -123,23 +123,41 @@ function appendLineItems(
 }
 
 export class StripeRequestError extends Error {
+  readonly code: string | null;
   readonly status: number;
+  readonly type: string | null;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    options: { code?: string | null; type?: string | null } = {}
+  ) {
     super(`Stripe request failed (${status}): ${message}`);
     this.name = "StripeRequestError";
+    this.code = options.code ?? null;
     this.status = status;
+    this.type = options.type ?? null;
   }
 }
 
-/** Stripe rejected the request itself; the refund was not created. */
+/**
+ * Stripe definitively rejected the request itself, so the refund was not
+ * created. Timeouts (408), contention (409/429), and idempotency conflicts
+ * (which can mean an earlier request with the same key already succeeded) are
+ * ambiguous and must be reconciled against Stripe before releasing capacity.
+ */
 export function isDefinitiveStripeRejection(error: unknown): boolean {
+  if (!(error instanceof StripeRequestError)) {
+    return false;
+  }
+  if (error.status < 400 || error.status >= 500) {
+    return false;
+  }
+  if (error.status === 408 || error.status === 409 || error.status === 429) {
+    return false;
+  }
   return (
-    error instanceof StripeRequestError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 409 &&
-    error.status !== 429
+    error.type !== "idempotency_error" && error.code !== "idempotency_error"
   );
 }
 
@@ -174,12 +192,13 @@ async function stripeRequest<T>(
     signal: AbortSignal.timeout(10_000),
   });
   const json = (await response.json().catch(() => ({}))) as {
-    error?: { message?: string };
+    error?: { code?: string; message?: string; type?: string };
   };
   if (!response.ok) {
     throw new StripeRequestError(
       response.status,
-      json.error?.message ?? "Unknown error"
+      json.error?.message ?? "Unknown error",
+      { code: json.error?.code ?? null, type: json.error?.type ?? null }
     );
   }
   return json as T;
@@ -270,9 +289,30 @@ export async function retrieveStripeRefund(
 export async function listStripeRefunds(
   paymentIntentId: string
 ): Promise<{ data: StripeRefund[] }> {
-  return stripeRequest<{ data: StripeRefund[] }>(
-    `/refunds?payment_intent=${encodeURIComponent(paymentIntentId)}&limit=100`
-  );
+  const refunds: StripeRefund[] = [];
+  let startingAfter: string | null = null;
+  // Stripe caps list pages at 100; follow has_more so a PaymentIntent with
+  // many refunds is never mistaken for having no refund for a pending claim.
+  for (let page = 0; page < 20; page += 1) {
+    const base = `/refunds?payment_intent=${encodeURIComponent(paymentIntentId)}&limit=100`;
+    const path: string = startingAfter
+      ? `${base}&starting_after=${encodeURIComponent(startingAfter)}`
+      : base;
+    const response: {
+      data: StripeRefund[];
+      has_more?: boolean;
+    } = await stripeRequest<{
+      data: StripeRefund[];
+      has_more?: boolean;
+    }>(path);
+    refunds.push(...response.data);
+    const last: StripeRefund | undefined = response.data.at(-1);
+    if (!response.has_more || !last) {
+      break;
+    }
+    startingAfter = last.id;
+  }
+  return { data: refunds };
 }
 
 export async function expireStripeCheckoutSession(

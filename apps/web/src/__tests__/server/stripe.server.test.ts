@@ -17,10 +17,13 @@ import {
   getStripeAppUrl,
   getStripeSecretKey,
   getStripeWebhookSecret,
+  isDefinitiveStripeRejection,
   isStripeConfigured,
+  listStripeRefunds,
   retrieveStripeCheckoutSession,
   signStripeWebhookPayload,
   STRIPE_API_BASE,
+  StripeRequestError,
   toStripeForm,
   verifyStripeWebhookSignature,
 } from "@/lib/stripe";
@@ -392,6 +395,52 @@ describe("Stripe API client", () => {
     expect(refundForm.get("payment_intent")).toBe("pi_test_1");
     expect(refundForm.get("metadata[orderId]")).toBe("ord_1");
     expect(refundForm.get("reason")).toBe("requested_by_customer");
+  });
+
+  it("paginates refund listings and classifies ambiguous Stripe failures", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ data: [{ id: "re_1" }], has_more: true })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ data: [{ id: "re_2" }], has_more: false })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const listed = await listStripeRefunds("pi_many");
+    expect(listed.data.map((refund) => refund.id)).toEqual(["re_1", "re_2"]);
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+      `${STRIPE_API_BASE}/refunds?payment_intent=pi_many&limit=100`,
+      `${STRIPE_API_BASE}/refunds?payment_intent=pi_many&limit=100&starting_after=re_1`,
+    ]);
+
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(400, "bad"))
+    ).toBe(true);
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(404, "missing"))
+    ).toBe(true);
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(408, "timeout"))
+    ).toBe(false);
+    expect(
+      isDefinitiveStripeRejection(
+        new StripeRequestError(400, "conflict", {
+          code: "idempotency_error",
+          type: "idempotency_error",
+        })
+      )
+    ).toBe(false);
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(409, "lock"))
+    ).toBe(false);
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(429, "rate"))
+    ).toBe(false);
+    expect(
+      isDefinitiveStripeRejection(new StripeRequestError(500, "outage"))
+    ).toBe(false);
+    expect(isDefinitiveStripeRejection(new Error("network"))).toBe(false);
   });
 });
 

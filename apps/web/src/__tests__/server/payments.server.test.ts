@@ -24,12 +24,17 @@ import {
   syncCheckoutSession,
 } from "@/functions/payments";
 import { handleStripeWebhook } from "@/functions/stripe-webhook";
+import { auditAction } from "@/lib/audit";
 import type { AppDb } from "@/lib/db";
 import {
   markOrderPaid,
   releaseExpiredOrderReservations,
   releaseOrderReservation,
 } from "@/lib/payments";
+import {
+  isTerminalRefundError,
+  refundErrorDisplayMessage,
+} from "@/lib/refund-errors";
 import { signStripeWebhookPayload, STRIPE_API_BASE } from "@/lib/stripe";
 
 const hoisted = vi.hoisted(() => ({
@@ -98,7 +103,12 @@ let idempotentRefunds: Map<string, Record<string, unknown>>;
 let refundsById: Map<string, Record<string, unknown>>;
 let nextSessionError: { message: string; status: number } | null;
 let nextExpireError: { message: string; status: number } | null;
-let nextRefundError: { message: string; status: number } | null;
+let nextRefundError: {
+  code?: string;
+  message: string;
+  status: number;
+  type?: string;
+} | null;
 let sessionSequence: number;
 let refundSequence: number;
 
@@ -261,7 +271,16 @@ async function stripeFetchMock(
     if (nextRefundError) {
       const error = nextRefundError;
       nextRefundError = null;
-      return stripeJson({ error: { message: error.message } }, error.status);
+      return stripeJson(
+        {
+          error: {
+            code: error.code,
+            message: error.message,
+            type: error.type,
+          },
+        },
+        error.status
+      );
     }
     const idempotencyKey = headers[STRIPE_HEADERS_KEY] ?? "";
     const existing = idempotentRefunds.get(idempotencyKey);
@@ -596,6 +615,7 @@ afterAll(async () => {
 beforeEach(async () => {
   resetStripeMockState();
   fetchMock.mockClear();
+  vi.mocked(auditAction).mockClear();
   vi.stubGlobal("fetch", fetchMock);
   for (const table of [
     "notification_outbox",
@@ -2044,7 +2064,7 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     };
     await expect(
       refund(placed.orderId, { amountCents: 2500, refundKey: rejectKey })
-    ).rejects.toThrow("Stripe request failed (400)");
+    ).rejects.toThrow("Stripe rejected this refund attempt");
     expect(await refundRows(placed.orderId)).toEqual([
       expect.objectContaining({
         amount_cents: 2500,
@@ -2061,9 +2081,14 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     const refundCalls = () =>
       stripeCalls.filter((call) => call.path === "/refunds");
     expect(refundCalls()).toHaveLength(1);
-    await expect(
-      refund(placed.orderId, { amountCents: 2500, refundKey: rejectKey })
-    ).rejects.toThrow("This refund attempt failed at Stripe");
+    const terminalRetry = await refund(placed.orderId, {
+      amountCents: 2500,
+      refundKey: rejectKey,
+    }).catch((error: unknown) => error);
+    expect(isTerminalRefundError(terminalRetry)).toBe(true);
+    expect(refundErrorDisplayMessage(terminalRetry)).toBe(
+      "This refund attempt failed at Stripe. Start a new refund."
+    );
     expect(refundCalls()).toHaveLength(1);
 
     const freshKey = crypto.randomUUID();
@@ -2217,8 +2242,9 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     );
 
     // The webhook arrives before the admin response records the Stripe refund
-    // id (and without metadata/amount on the refund entry), creating a
-    // provisional external ledger row and restoring the order once.
+    // id (and without metadata/amount on the refund entry). The handler
+    // resolves the pending claim against Stripe's refund list and books the
+    // refund on the claim instead of double counting it as an external refund.
     const earlyWebhook = await deliverWebhookRaw({
       data: {
         object: {
@@ -2247,12 +2273,6 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
         amount_cents: 12_500,
         id: claimId,
         refund_key: key,
-        status: "pending",
-        stripe_refund_id: null,
-      }),
-      expect.objectContaining({
-        amount_cents: 12_500,
-        refund_key: "stripe:re_race_1",
         status: "succeeded",
         stripe_refund_id: "re_race_1",
       }),
@@ -2266,8 +2286,8 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       refundedAmount: 125,
       reservationStatus: "released",
     });
-    // The claim already exists at Stripe, so recovery adopts it from the
-    // list endpoint instead of issuing another refund request.
+    // The claim was already finalized by the webhook, so no refund request is
+    // issued and the ledger stays at a single succeeded row.
     const refundCalls = stripeCalls.filter((call) => call.path === "/refunds");
     expect(refundCalls).toHaveLength(0);
     expect(
@@ -2825,5 +2845,247 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
     await run("delete from orders where id=?", placed.orderId);
     expect(await queryAll("select id from event_registrations")).toEqual([]);
     expect((await getProduct("ws-delete"))?.quantity).toBe(3);
+  });
+
+  it("reopens a failed claim when Stripe later reports it succeeded and audits once", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await addCart("buyer", "coat", 1, "cart-coat");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_reopen", "checkout.session.completed", {
+        amount_total: 5000,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_reopen_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    vi.mocked(auditAction).mockClear();
+    const key = crypto.randomUUID();
+    const nowMs = Date.now();
+    await run(
+      "insert into order_refunds(id,order_id,refund_key,amount_cents,status,stripe_refund_id,stripe_status,last_error,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?)",
+      "claim-reopen",
+      placed.orderId,
+      key,
+      2500,
+      "failed",
+      "re_reopened",
+      "failed",
+      "misclassified",
+      nowMs,
+      nowMs
+    );
+    const refundEvent = (id: string) => ({
+      data: {
+        object: {
+          amount: 2500,
+          id: "re_reopened",
+          metadata: {
+            claimId: "claim-reopen",
+            orderId: placed.orderId,
+            refundKey: key,
+          },
+          object: "refund",
+          payment_intent: "pi_reopen_1",
+          status: "succeeded",
+        },
+      },
+      id,
+      livemode: false,
+      type: "refund.updated",
+    });
+    const refundWebhook = await deliverWebhookRaw(
+      refundEvent("evt_refund_reopened")
+    );
+    expect(refundWebhook.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        id: "claim-reopen",
+        status: "succeeded",
+        stripe_refund_id: "re_reopened",
+      }),
+    ]);
+    expect(vi.mocked(auditAction)).toHaveBeenCalledTimes(1);
+    const replay = await deliverWebhookRaw(
+      refundEvent("evt_refund_reopened_duplicate")
+    );
+    expect(replay.status).toBe(200);
+    expect(vi.mocked(auditAction)).toHaveBeenCalledTimes(1);
+  });
+
+  it("adopts an existing Stripe refund after an ambiguous idempotency error", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 2,
+      title: "Wool Coat",
+    });
+    await addCart("buyer", "coat", 1, "cart-coat");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_ambiguous", "checkout.session.completed", {
+        amount_total: 5000,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_ambiguous_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    vi.mocked(auditAction).mockClear();
+    const key = crypto.randomUUID();
+    refundsById.set("re_ambiguous_existing", {
+      amount: 2500,
+      charge: "ch_test_refund",
+      id: "re_ambiguous_existing",
+      metadata: { orderId: placed.orderId, refundKey: key },
+      object: "refund",
+      payment_intent: "pi_ambiguous_1",
+      status: "succeeded",
+    });
+    nextRefundError = {
+      code: "idempotency_error",
+      message:
+        "Keys for idempotent requests can only be used with the same parameters they were first used with.",
+      status: 400,
+      type: "idempotency_error",
+    };
+    const result = await refund(placed.orderId, {
+      amountCents: 2500,
+      refundKey: key,
+    });
+    expect(result).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    // Only the original rejected POST is sent; the refund is adopted from the
+    // list endpoint instead of being retried with a fresh key.
+    expect(stripeCalls.filter((call) => call.path === "/refunds")).toHaveLength(
+      1
+    );
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: key,
+        status: "succeeded",
+        stripe_refund_id: "re_ambiguous_existing",
+      }),
+    ]);
+    expect(vi.mocked(auditAction)).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores failed charge refund entries and applies cumulative deltas when the list is truncated", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_status", "checkout.session.completed", {
+        amount_total: 10_000,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_status_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const mixed = await deliverWebhookRaw({
+      data: {
+        object: {
+          amount_refunded: 2500,
+          id: "ch_status",
+          metadata: { orderId: placed.orderId },
+          object: "charge",
+          payment_intent: "pi_status_1",
+          refunds: {
+            data: [
+              {
+                amount: 2500,
+                id: "re_ok",
+                metadata: { orderId: placed.orderId },
+                status: "succeeded",
+              },
+              {
+                amount: 2500,
+                id: "re_bad",
+                metadata: { orderId: placed.orderId },
+                status: "failed",
+              },
+            ],
+          },
+        },
+      },
+      id: "evt_mixed_refund_entries",
+      livemode: false,
+      type: "charge.refunded",
+    });
+    expect(mixed.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    expect(
+      (await refundRows(placed.orderId)).map((row) => ({
+        amount_cents: row.amount_cents,
+        refund_key: row.refund_key,
+        status: row.status,
+      }))
+    ).toEqual([
+      { amount_cents: 2500, refund_key: "stripe:re_ok", status: "succeeded" },
+    ]);
+    expect((await getProduct("coat"))?.quantity).toBe(2);
+
+    const truncated = await deliverWebhookRaw({
+      data: {
+        object: {
+          amount_refunded: 5000,
+          id: "ch_status",
+          metadata: { orderId: placed.orderId },
+          object: "charge",
+          payment_intent: "pi_status_1",
+          refunds: {
+            data: [
+              {
+                amount: 2500,
+                id: "re_ok",
+                metadata: { orderId: placed.orderId },
+                status: "succeeded",
+              },
+            ],
+            has_more: true,
+          },
+        },
+      },
+      id: "evt_truncated_refund_entries",
+      livemode: false,
+      type: "charge.refunded",
+    });
+    expect(truncated.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 50,
+    });
+    expect(
+      (await refundRows(placed.orderId)).map((row) => row.amount_cents)
+    ).toEqual(expect.arrayContaining([2500, 2500]));
   });
 });

@@ -5,7 +5,6 @@ import { createServerFn } from "@tanstack/react-start";
 import { and, eq, lt } from "drizzle-orm";
 import { z } from "zod";
 
-import { auditAction } from "@/lib/audit";
 import { requireDb } from "@/lib/db";
 import {
   claimOrderRefund,
@@ -14,16 +13,16 @@ import {
   markOrderPaid,
   releaseExpiredOrderReservations,
   releaseOrderReservation,
+  resolveStripeRefundForClaim,
 } from "@/lib/payments";
+import { terminalRefundError } from "@/lib/refund-errors";
 import { requireStaffPermission } from "@/lib/staff-auth";
 import {
   createStripeRefund,
   expireStripeCheckoutSession,
   isDefinitiveStripeRejection,
   isStripeConfigured,
-  listStripeRefunds,
   retrieveStripeCheckoutSession,
-  retrieveStripeRefund,
 } from "@/lib/stripe";
 import type { StripeRefund } from "@/lib/stripe";
 import { authMiddleware } from "@/middleware/auth";
@@ -69,42 +68,22 @@ async function reconcilePendingClaimsForRefundedOrder(
   if (pending.length === 0) {
     return;
   }
-  let listed: StripeRefund[] | null = null;
+  // Share the PaymentIntent refund list across claims; this path never
+  // creates refunds, so one listing stays authoritative for the loop.
+  const cache: { listed: StripeRefund[] | null } = { listed: null };
   for (const claim of pending) {
     try {
-      let refund: StripeRefund | null = null;
-      if (claim.stripeRefundId) {
-        refund = await retrieveStripeRefund(claim.stripeRefundId);
-      } else {
-        const listedRefunds = await listStripeRefunds(
-          order.stripePaymentIntentId
-        );
-        listed = listedRefunds.data;
-        refund =
-          listed.find(
-            (candidate) =>
-              candidate.metadata?.claimId === claim.id ||
-              candidate.metadata?.refundKey === claim.refundKey
-          ) ?? null;
-      }
+      const refund = await resolveStripeRefundForClaim(order, claim, cache);
       if (!refund) {
         // The order was fully refunded elsewhere and no Stripe refund carries
         // this claim's metadata: release the claim instead of blocking
         // capacity or risking a second refund.
-        await db
-          .update(orderRefunds)
-          .set({
-            lastError: "Order was already refunded outside this claim",
-            status: "failed",
-            stripeStatus: "failed",
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(orderRefunds.id, claim.id),
-              eq(orderRefunds.status, "pending")
-            )
-          );
+        await failOrderRefundClaim(
+          db,
+          claim,
+          "Order was already refunded outside this claim",
+          "failed"
+        );
         continue;
       }
       await finalizeRecoveredRefund(db, order, claim, refund);
@@ -140,19 +119,9 @@ async function recoverStaleOrderRefundClaims(
     ),
   });
   for (const claim of stale) {
+    let refund: StripeRefund | null = null;
     try {
-      let refund: StripeRefund | null = null;
-      if (claim.stripeRefundId) {
-        refund = await retrieveStripeRefund(claim.stripeRefundId);
-      } else {
-        const listed = await listStripeRefunds(order.stripePaymentIntentId);
-        refund =
-          listed.data.find(
-            (candidate) =>
-              candidate.metadata?.claimId === claim.id ||
-              candidate.metadata?.refundKey === claim.refundKey
-          ) ?? null;
-      }
+      refund = await resolveStripeRefundForClaim(order, claim);
       if (!refund) {
         refund = await createStripeRefund({
           amountCents: claim.amountCents,
@@ -162,11 +131,39 @@ async function recoverStaleOrderRefundClaims(
           paymentIntentId: order.stripePaymentIntentId,
         });
       }
-      await finalizeRecoveredRefund(db, order, claim, refund);
     } catch (error) {
       if (isDefinitiveStripeRejection(error)) {
-        await failOrderRefundClaim(db, claim, (error as Error).message);
+        await failOrderRefundClaim(
+          db,
+          claim,
+          (error as Error).message,
+          "failed"
+        );
+        console.error(
+          "Failed to recover pending refund claim",
+          claim.id,
+          error
+        );
+        continue;
       }
+      // Ambiguous failures (timeouts, idempotency conflicts, lost responses)
+      // can still have created a refund at Stripe. Reconcile before leaving
+      // the claim pending for the next recovery pass.
+      refund = await resolveStripeRefundForClaim(order, claim).catch(
+        () => null
+      );
+      if (!refund) {
+        console.error(
+          "Failed to recover pending refund claim",
+          claim.id,
+          error
+        );
+        continue;
+      }
+    }
+    try {
+      await finalizeRecoveredRefund(db, order, claim, refund);
+    } catch (error) {
       console.error("Failed to recover pending refund claim", claim.id, error);
     }
   }
@@ -405,7 +402,25 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
       return current ? summarizeOrder(current) : null;
     }
     if (claim.status === "failed") {
-      throw new Error(
+      // A claim marked failed may still have a succeeded refund at Stripe
+      // (for example after an ambiguous error). Reconcile it instead of
+      // telling the operator to start a new refund, which could double-refund.
+      const existing = await resolveStripeRefundForClaim(order, claim).catch(
+        () => null
+      );
+      if (existing?.status === "succeeded") {
+        const reconciled = await completeOrderRefundClaim(db, {
+          actorUserId: context.session?.user.id,
+          claimId: claim.id,
+          orderId: order.id,
+          paymentIntentId:
+            existing.payment_intent ?? order.stripePaymentIntentId,
+          refundId: existing.id,
+          stripeStatus: existing.status,
+        });
+        return reconciled.order ? summarizeOrder(reconciled.order) : null;
+      }
+      throw terminalRefundError(
         "This refund attempt failed at Stripe. Start a new refund."
       );
     }
@@ -414,7 +429,7 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
     // retrying the same refundKey resumes the same Stripe idempotency key.
     // Definitive 4xx rejections (other than lock/rate-limit contention) mean
     // Stripe did not create the refund, so the claim is released.
-    let refund: StripeRefund;
+    let refund: StripeRefund | null = null;
     try {
       refund = await createStripeRefund({
         amountCents: claim.amountCents,
@@ -425,11 +440,28 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
       });
     } catch (error) {
       if (isDefinitiveStripeRejection(error)) {
-        await failOrderRefundClaim(db, claim, (error as Error).message);
+        await failOrderRefundClaim(
+          db,
+          claim,
+          (error as Error).message,
+          "failed"
+        );
+        throw terminalRefundError(
+          "Stripe rejected this refund attempt. Start a new refund."
+        );
       }
-      throw error;
+      // Ambiguous failures (timeouts, idempotency conflicts, lost responses)
+      // can still have created the refund; reconcile before surfacing the
+      // error so the same claim is never sent to Stripe twice.
+      refund = await resolveStripeRefundForClaim(order, claim).catch(
+        () => null
+      );
+      if (!refund) {
+        throw error;
+      }
     }
     const completed = await completeOrderRefundClaim(db, {
+      actorUserId: context.session?.user.id,
       claimId: claim.id,
       orderId: order.id,
       paymentIntentId: refund.payment_intent ?? order.stripePaymentIntentId,
@@ -437,20 +469,14 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
       stripeStatus: refund.status,
     });
     if (completed.status === "failed") {
-      throw new Error(`Stripe refund ${refund.status}. Start a new refund.`);
-    }
-    if (completed.refunded) {
-      await auditAction({
-        action: "order.refunded",
-        actorUserId: context.session?.user.id,
-        details: {
-          amountCents: refund.amount,
-          refundId: refund.id,
-          refundKey: data.refundKey,
-        },
-        entityId: order.id,
-        entityType: "order",
-      });
+      if (refund.status === "failed" || refund.status === "canceled") {
+        throw terminalRefundError(
+          `Stripe refund ${refund.status}. Start a new refund.`
+        );
+      }
+      throw new Error(
+        `Stripe refund ${refund.status} could not be recorded yet. Reload the order and retry.`
+      );
     }
     return completed.order ? summarizeOrder(completed.order) : null;
   });
