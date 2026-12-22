@@ -1419,6 +1419,20 @@ describe("payout execution and transfer webhooks", () => {
     expect(
       stripeCalls.filter((call) => call.path === "/transfers")
     ).toHaveLength(0);
+
+    // When the in-flight transfer later settles, keep the manual-review flag
+    // so the seller overpayment is not silently lost.
+    const settled = await syncTransferPayoutFromStripe(
+      database,
+      {
+        amount: 8000,
+        id: "tr_partial_review",
+        metadata: { payoutId: payout.id },
+      },
+      "transfer.created"
+    );
+    expect(settled?.status).toBe("paid");
+    expect(settled?.statusReason).toContain("manual review");
   });
 
   it("reconciles transfer webhooks via metadata.payoutId when the transfer id was not saved", async () => {

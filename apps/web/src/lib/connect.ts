@@ -595,30 +595,45 @@ export async function applyRefundToSellerPayouts(
   return changedCount;
 }
 
+async function findPayoutForTransfer(
+  db: AppDb,
+  transfer: StripeTransfer
+): Promise<ConnectPayoutRow | null> {
+  if (!transfer?.id) {
+    return null;
+  }
+  const byTransfer = await db.query.connectPayouts.findFirst({
+    where: eq(connectPayouts.stripeTransferId, transfer.id),
+  });
+  if (byTransfer) {
+    return byTransfer;
+  }
+  const metadataPayoutId = transfer.metadata?.payoutId;
+  if (!metadataPayoutId) {
+    return null;
+  }
+  const candidate = await db.query.connectPayouts.findFirst({
+    where: eq(connectPayouts.id, metadataPayoutId),
+  });
+  if (!candidate) {
+    return null;
+  }
+  if (
+    candidate.stripeTransferId !== null &&
+    candidate.stripeTransferId !== transfer.id
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
 /** Sync a payout row from a `transfer.*` webhook payload. */
 export async function syncTransferPayoutFromStripe(
   db: AppDb,
   transfer: StripeTransfer,
   eventType: string
 ): Promise<ConnectPayoutRow | null> {
-  if (!transfer?.id) {
-    return null;
-  }
-  let payout = await db.query.connectPayouts.findFirst({
-    where: eq(connectPayouts.stripeTransferId, transfer.id),
-  });
-  if (!payout && transfer.metadata?.payoutId) {
-    const candidate = await db.query.connectPayouts.findFirst({
-      where: eq(connectPayouts.id, transfer.metadata.payoutId),
-    });
-    if (
-      candidate &&
-      (candidate.stripeTransferId === null ||
-        candidate.stripeTransferId === transfer.id)
-    ) {
-      payout = candidate;
-    }
-  }
+  const payout = await findPayoutForTransfer(db, transfer);
   if (!payout) {
     return null;
   }
@@ -642,13 +657,17 @@ export async function syncTransferPayoutFromStripe(
       })
       .where(eq(connectPayouts.id, payout.id));
   } else if (payout.status !== "paid") {
+    const keepsManualReview =
+      payout.statusReason?.toLowerCase().includes("manual review") ?? false;
     await db
       .update(connectPayouts)
       .set({
         lastError: null,
         paidAt: payout.paidAt ?? new Date(),
         status: "paid",
-        statusReason: "Paid in Stripe test mode",
+        statusReason: keepsManualReview
+          ? payout.statusReason
+          : "Paid in Stripe test mode",
         stripeTransferId: transfer.id,
         updatedAt: new Date(),
       })
