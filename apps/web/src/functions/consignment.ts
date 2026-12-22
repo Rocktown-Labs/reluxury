@@ -24,10 +24,14 @@ import {
   isSaleReady,
   normalizeCommissionPercent,
   parsePhotoUrls,
-  QUICK_INTAKE_MAX_PHOTOS,
   QUICK_INTAKE_MAX_UPLOAD_BYTES,
   sanitizePayoutTiming,
 } from "@/lib/consignment";
+import {
+  itemFieldsSchema,
+  quickDraftSchema,
+  updateItemSchema,
+} from "@/lib/consignment-input";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { normalizePhoneToMasked } from "@/lib/phone";
@@ -57,40 +61,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
 function toSafeFileName(name: string): string {
   return name.toLowerCase().replaceAll(/[^a-z0-9.\-_]/g, "-");
 }
-
-const ownershipModeSchema = z.enum(["consignment", "outright", "store_stock"]);
-
-const photoListSchema = z
-  .array(z.string().min(1).max(15_000_000))
-  .max(QUICK_INTAKE_MAX_PHOTOS)
-  .default([]);
-
-const contactFieldsSchema = z.object({
-  sellerEmail: z
-    .union([z.email(), z.literal("")])
-    .optional()
-    .nullable(),
-  sellerName: z.string().trim().min(1, "Seller name is required").max(160),
-  sellerPhone: z.string().trim().max(40).optional().nullable(),
-});
-
-const itemFieldsSchema = contactFieldsSchema.extend({
-  brand: z.string().trim().max(120).optional().nullable(),
-  category: z.string().trim().max(120).optional().nullable(),
-  condition: z.string().trim().max(60).optional().nullable(),
-  description: z.string().trim().max(4000).optional().nullable(),
-  listingPrice: z.number().positive().max(1_000_000).nullable().optional(),
-  notes: z.string().trim().max(2000).optional().nullable(),
-  ownershipMode: ownershipModeSchema.default("consignment"),
-  photos: photoListSchema,
-  size: z.string().trim().max(60).optional().nullable(),
-  title: z.string().trim().min(1, "Item title is required").max(200),
-});
-
-const quickDraftSchema = itemFieldsSchema.omit({ listingPrice: true }).extend({
-  id: z.string().optional(),
-  intakeSubmissionId: z.string().nullable().optional(),
-});
 
 function cleanText(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
@@ -654,11 +624,7 @@ export const adminCreateConsignmentItem = createServerFn({ method: "POST" })
   });
 
 export const adminUpdateConsignmentItem = createServerFn({ method: "POST" })
-  .inputValidator(
-    itemFieldsSchema.partial().extend({
-      id: z.string(),
-    })
-  )
+  .inputValidator(updateItemSchema)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "intake.manage");

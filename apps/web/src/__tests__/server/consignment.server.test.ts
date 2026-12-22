@@ -12,6 +12,7 @@ import {
   previewConsignmentSplit,
   sanitizePayoutTiming,
 } from "@/lib/consignment";
+import { itemFieldsSchema, updateItemSchema } from "@/lib/consignment-input";
 
 describe("previewConsignmentSplit", () => {
   it("leaves both settings unset by default", () => {
@@ -281,5 +282,28 @@ describe("quick intake helpers", () => {
   it("normalizes blank payout timing to unset", () => {
     expect(sanitizePayoutTiming("  ")).toBeNull();
     expect(sanitizePayoutTiming(" net_30 ")).toBe("net_30");
+  });
+});
+
+describe("consignment input schemas", () => {
+  it("defaults new items to consignment with no photos", () => {
+    const parsed = itemFieldsSchema.parse({ sellerName: "Maya", title: "Bag" });
+    expect(parsed.ownershipMode).toBe("consignment");
+    expect(parsed.photos).toEqual([]);
+  });
+
+  it("does not inject defaults into partial item updates", () => {
+    const parsed = updateItemSchema.parse({
+      id: "item-1",
+      listingPrice: 690,
+      title: "Gucci GG Marmont Camera Bag",
+    });
+    expect(parsed).toEqual({
+      id: "item-1",
+      listingPrice: 690,
+      title: "Gucci GG Marmont Camera Bag",
+    });
+    expect(parsed.ownershipMode).toBeUndefined();
+    expect(parsed.photos).toBeUndefined();
   });
 });
