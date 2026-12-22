@@ -26,7 +26,7 @@ export const getRouter = () => {
       enableLogs: true,
       integrations: [
         Sentry.tanstackRouterBrowserTracingIntegration(router),
-        Sentry.replayIntegration(),
+        Sentry.replayIntegration({ maskAllInputs: true }),
       ],
       replaysOnErrorSampleRate: 1,
       replaysSessionSampleRate: 0.1,

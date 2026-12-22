@@ -6,13 +6,15 @@ import {
   SheetTrigger,
 } from "@reluxury/ui/components/sheet";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { ShoppingBag, Menu, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { getCart } from "@/functions/cart";
 import { authClient } from "@/lib/auth-client";
 import { getGuestCartCount } from "@/lib/guest-cart";
+import { mergeGuestCartAfterSignIn } from "@/lib/post-auth";
+import { queryClient } from "@/lib/query-client";
 
 import UserMenu from "./user-menu";
 
@@ -26,6 +28,7 @@ const NAV_LINKS = [
 ] as const;
 
 export default function Header() {
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { data: session } = authClient.useSession();
   const [guestCount, setGuestCount] = useState(0);
@@ -39,6 +42,23 @@ export default function Header() {
   useEffect(() => {
     if (session) {
       setGuestCount(0);
+      const syncGuestCart = async () => {
+        const merged = await mergeGuestCartAfterSignIn();
+        if (merged) {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["cart"] }),
+            queryClient.invalidateQueries({ queryKey: ["cart-count"] }),
+          ]);
+          // Loader-backed pages (e.g. /checkout) already rendered before the
+          // merge completed, so re-run their loaders to show the merged cart.
+          try {
+            await router.invalidate({ sync: true });
+          } catch {
+            // Best-effort refresh: the cart query is already invalidated.
+          }
+        }
+      };
+      void syncGuestCart();
       return;
     }
     const update = () => setGuestCount(getGuestCartCount());
@@ -49,7 +69,7 @@ export default function Header() {
       window.removeEventListener("focus", update);
       window.removeEventListener("reluxury-cart-changed", update);
     };
-  }, [session]);
+  }, [router, session]);
 
   let serverCount = 0;
   if (serverCart) {

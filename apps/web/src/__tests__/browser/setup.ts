@@ -4,8 +4,13 @@ import { vi } from "vitest";
 // Mock better-auth/react to return a clean null session by default in JSDOM tests
 vi.mock("better-auth/react", () => ({
   createAuthClient: () => ({
+    $fetch: vi.fn().mockResolvedValue({
+      data: { cooldownSeconds: 60, expiresInSeconds: 600, ok: true },
+      error: null,
+    }),
     signIn: {
       email: vi.fn(),
+      social: vi.fn(),
     },
     signOut: vi.fn(),
     signUp: {

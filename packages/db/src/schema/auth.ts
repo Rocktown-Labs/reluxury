@@ -128,9 +128,11 @@ export const mailCaptures = sqliteTable(
   ]
 );
 
-export const ownerSetupTokens = sqliteTable(
-  "owner_setup_tokens",
+export const emailOtpCodes = sqliteTable(
+  "email_otp_codes",
   {
+    attempts: integer("attempts").default(0).notNull(),
+    codeHash: text("code_hash").notNull(),
     consumedAt: integer("consumed_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
@@ -138,9 +140,28 @@ export const ownerSetupTokens = sqliteTable(
     email: text("email").notNull(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
     id: text("id").primaryKey(),
-    tokenHash: text("token_hash").notNull().unique(),
+    requestIp: text("request_ip"),
   },
-  (table) => [index("owner_setup_tokens_email_idx").on(table.email)]
+  (table) => [
+    index("email_otp_codes_email_idx").on(table.email, table.createdAt),
+    index("email_otp_codes_expires_idx").on(table.expiresAt),
+  ]
+);
+
+export const emailOtpRateLimits = sqliteTable(
+  "email_otp_rate_limits",
+  {
+    count: integer("count").default(0).notNull(),
+    key: text("key").primaryKey(),
+    windowStartedAt: integer("window_started_at", {
+      mode: "timestamp_ms",
+    }).notNull(),
+  },
+  (table) => [
+    index("email_otp_rate_limits_window_started_at_idx").on(
+      table.windowStartedAt
+    ),
+  ]
 );
 
 export const userRelations = relations(user, ({ many }) => ({

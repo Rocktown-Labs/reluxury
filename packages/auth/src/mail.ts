@@ -63,6 +63,21 @@ export function getMailTransportMode(
   return "capture";
 }
 
+export function isProductionMailRuntime(
+  runtime: RuntimeMailEnv = runtimeEnv()
+): boolean {
+  return runtime.MAIL_MODE === "cloudflare";
+}
+
+export function isMailDeliveryConfigured(
+  runtime: RuntimeMailEnv = runtimeEnv()
+): boolean {
+  return (
+    !isProductionMailRuntime(runtime) ||
+    getMailTransportMode(runtime) === "cloudflare"
+  );
+}
+
 function parseAddress(value: string): { email: string; name?: string } {
   const match = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(value);
   if (match) {
@@ -105,9 +120,21 @@ export async function sendAppEmail(
   const runtime = runtimeEnv();
   const transport = getMailTransportMode(runtime);
 
+  if (runtime.MAIL_MODE === "cloudflare" && transport !== "cloudflare") {
+    // Explicit production mail intent with a missing binding must not silently
+    // capture sign-in codes where nobody will read them.
+    console.error("MAIL_MODE=cloudflare but the EMAIL binding is unavailable");
+    return {
+      error: "Email transport unavailable",
+      ok: false,
+      transport: "cloudflare",
+    };
+  }
+
   if (transport === "cloudflare" && runtime.EMAIL) {
+    const emailBinding = runtime.EMAIL;
     try {
-      await runtime.EMAIL.send({
+      await emailBinding.send({
         from: parseAddress(input.from ?? EMAIL_FROM.noreply),
         html: input.html,
         subject: input.subject,
@@ -123,9 +150,6 @@ export async function sendAppEmail(
 
   try {
     const db = createDb();
-    if (!db) {
-      return { error: "Database unavailable", ok: false, transport };
-    }
     const id = crypto.randomUUID();
     const inserted = await db
       .insert(mailCaptures)

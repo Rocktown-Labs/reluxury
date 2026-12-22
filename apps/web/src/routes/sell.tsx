@@ -8,18 +8,13 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import {
-  submitIntake,
-  uploadIntakePhoto,
-} from "@/functions/intake";
+import AddressAutocomplete from "@/components/address-autocomplete";
+import RequiredMark from "@/components/required-mark";
 import { validateConsignmentAddress } from "@/functions/address";
+import { submitIntake, uploadIntakePhoto } from "@/functions/intake";
 import { authClient } from "@/lib/auth-client";
 import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
 import { categoriesQueryOptions } from "@/lib/queries";
-import AddressAutocomplete from "@/components/address-autocomplete";
-import RequiredMark from "@/components/required-mark";
-import SignInForm from "@/components/sign-in-form";
-import SignUpForm from "@/components/sign-up-form";
 
 export const Route = createFileRoute("/sell")({
   component: SellComponent,
@@ -96,14 +91,18 @@ function SellComponent() {
   const [isUploading, setIsUploading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [showSignUp, setShowSignUp] = useState(false);
   const [addressSearch, setAddressSearch] = useState("");
   const [addressNotice, setAddressNotice] = useState("");
 
-  const totalPhotos = items.reduce((total, item) => total + item.photos.length, 0);
+  const totalPhotos = items.reduce(
+    (total, item) => total + item.photos.length,
+    0
+  );
 
   const updateItem = (index: number, patch: Partial<IntakeItemDraft>) => {
-    setItems((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+    setItems((prev) =>
+      prev.map((item, i) => (i === index ? { ...item, ...patch } : item))
+    );
   };
 
   const addItem = () => {
@@ -118,10 +117,7 @@ function SellComponent() {
     setItems((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handlePhotoSelect = async (
-    index: number,
-    files: FileList | null
-  ) => {
+  const handlePhotoSelect = async (index: number, files: FileList | null) => {
     if (!files || files.length === 0) {
       return;
     }
@@ -157,7 +153,9 @@ function SellComponent() {
       phone: phone || undefined,
     });
     if (!contact.success) {
-      toast.error(contact.error.issues[0]?.message ?? "Check your contact info");
+      toast.error(
+        contact.error.issues[0]?.message ?? "Check your contact info"
+      );
       return;
     }
     if (items.some((item) => !item.description.trim())) {
@@ -187,7 +185,10 @@ function SellComponent() {
     try {
       await submitIntake({
         data: {
-          appointmentAt: intakeType === "dropoff" ? new Date(appointmentAt).toISOString() : undefined,
+          appointmentAt:
+            intakeType === "dropoff"
+              ? new Date(appointmentAt).toISOString()
+              : undefined,
           contactEmail: contactEmail.trim(),
           contactName: contactName.trim(),
           items: items.map((item) => ({
@@ -248,8 +249,8 @@ function SellComponent() {
               </h1>
               <p className="text-muted-foreground">
                 Send photos ahead of time — drop off in store or mail your
-                pieces from anywhere in the US. We review every submission
-                and reply within 2 business days.
+                pieces from anywhere in the US. We review every submission and
+                reply within 2 business days.
               </p>
             </div>
             <ol className="space-y-4">
@@ -290,23 +291,21 @@ function SellComponent() {
             </ol>
           </div>
           <div className="lg:sticky lg:top-24">
-            <div className="rounded-2xl border border-gold/15 bg-card p-2 sm:p-4">
-              {showSignUp ? (
-                <SignUpForm
-                  onSwitchToSignIn={() => setShowSignUp(false)}
-                  redirectTo="/sell"
-                />
-              ) : (
-                <SignInForm
-                  onSwitchToSignUp={() => setShowSignUp(true)}
-                  redirectTo="/sell"
-                />
-              )}
+            <div className="space-y-4 rounded-2xl border border-gold/15 bg-card p-6 text-center">
+              <h2 className="font-display text-2xl font-light">
+                Sign in to start
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                We&apos;ll email you a sign-in code — no password needed.
+                Signing in keeps you right here, and your intake form appears
+                after you&apos;re in.
+              </p>
+              <Link search={{ redirect: "/sell" }} to="/login">
+                <Button className="w-full bg-gold text-primary-foreground hover:bg-gold-dark">
+                  Continue to sign in
+                </Button>
+              </Link>
             </div>
-            <p className="mt-4 text-center text-xs text-muted-foreground">
-              Signing in keeps you right here — your intake form appears
-              after you&apos;re in.
-            </p>
           </div>
         </div>
       </div>
@@ -316,10 +315,12 @@ function SellComponent() {
   if (submitted) {
     return (
       <div className="container mx-auto max-w-xl px-4 py-20 text-center space-y-4">
-        <h1 className="font-display text-3xl font-light">Submission received</h1>
+        <h1 className="font-display text-3xl font-light">
+          Submission received
+        </h1>
         <p className="text-muted-foreground">
-          Our team reviews every submission and replies within 2 business
-          days. Track progress from your dashboard.
+          Our team reviews every submission and replies within 2 business days.
+          Track progress from your dashboard.
         </p>
         <Link to="/dashboard">
           <Button className="bg-gold text-primary-foreground hover:bg-gold-dark">
@@ -340,8 +341,8 @@ function SellComponent() {
           Sell to ReLUXURY
         </h1>
         <p className="text-muted-foreground">
-          Send photos ahead of time — drop off in store or mail your pieces
-          from anywhere in the US.
+          Send photos ahead of time — drop off in store or mail your pieces from
+          anywhere in the US.
         </p>
       </div>
 
@@ -372,7 +373,9 @@ function SellComponent() {
           <h2 className="font-display text-lg text-foreground">Contact</h2>
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="intake-name">Full Name <RequiredMark /></Label>
+              <Label htmlFor="intake-name">
+                Full Name <RequiredMark />
+              </Label>
               <Input
                 id="intake-name"
                 value={contactName}
@@ -381,7 +384,9 @@ function SellComponent() {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="intake-email">Email <RequiredMark /></Label>
+              <Label htmlFor="intake-email">
+                Email <RequiredMark />
+              </Label>
               <Input
                 id="intake-email"
                 type="email"
@@ -412,7 +417,9 @@ function SellComponent() {
               Drop-off Appointment
             </h2>
             <div className="space-y-2">
-              <Label htmlFor="intake-appointment">Preferred Date & Time <RequiredMark /></Label>
+              <Label htmlFor="intake-appointment">
+                Preferred Date & Time <RequiredMark />
+              </Label>
               <Input
                 id="intake-appointment"
                 type="datetime-local"
@@ -428,8 +435,8 @@ function SellComponent() {
               Ship-From Address
             </h2>
             <p className="text-sm text-muted-foreground">
-              If we accept your pieces, we&apos;ll email you a prepaid
-              shipping label for this address.
+              If we accept your pieces, we&apos;ll email you a prepaid shipping
+              label for this address.
             </p>
             <AddressAutocomplete
               id="intake-address-search"
@@ -443,13 +450,13 @@ function SellComponent() {
               value={addressSearch}
             />
             {addressNotice && (
-              <p className="text-xs text-gold">
-                Verified as: {addressNotice}
-              </p>
+              <p className="text-xs text-gold">Verified as: {addressNotice}</p>
             )}
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="intake-address">Street Address <RequiredMark /></Label>
+                <Label htmlFor="intake-address">
+                  Street Address <RequiredMark />
+                </Label>
                 <Input
                   id="intake-address"
                   autoComplete="street-address"
@@ -463,7 +470,9 @@ function SellComponent() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="intake-city">City <RequiredMark /></Label>
+                <Label htmlFor="intake-city">
+                  City <RequiredMark />
+                </Label>
                 <Input
                   id="intake-city"
                   value={shipCity}
@@ -473,7 +482,9 @@ function SellComponent() {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="intake-state">State <RequiredMark /></Label>
+                  <Label htmlFor="intake-state">
+                    State <RequiredMark />
+                  </Label>
                   <Input
                     id="intake-state"
                     autoComplete="address-level1"
@@ -481,13 +492,17 @@ function SellComponent() {
                     placeholder="AR"
                     value={shipState}
                     onChange={(e) =>
-                      setShipState(e.target.value.toUpperCase().replaceAll(/[^A-Z]/g, ""))
+                      setShipState(
+                        e.target.value.toUpperCase().replaceAll(/[^A-Z]/g, "")
+                      )
                     }
                     className="border-gold/10 uppercase"
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="intake-zip">ZIP <RequiredMark /></Label>
+                  <Label htmlFor="intake-zip">
+                    ZIP <RequiredMark />
+                  </Label>
                   <Input
                     id="intake-zip"
                     autoComplete="postal-code"
@@ -543,7 +558,9 @@ function SellComponent() {
                 )}
               </div>
               <div className="space-y-2">
-                <Label>Description <RequiredMark /></Label>
+                <Label>
+                  Description <RequiredMark />
+                </Label>
                 <Textarea
                   value={item.description}
                   onChange={(e) =>

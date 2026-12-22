@@ -72,10 +72,10 @@ export const Web = Cloudflare.Website.Vite(
       // so Cloudflare provisions DNS + certificates automatically.
       domain,
       env: {
-        // Configured inbox(es) allowed to request owner verification. No
-        // hardcoded default: an empty value disables owner setup entirely.
-        // Preview stages never receive a real owner inbox, so no preview can
-        // grant owner access.
+        // Configured inbox(es) automatically receive owner access after a
+        // verified passwordless email code. No hardcoded default: an empty
+        // value disables auto owner access entirely. Preview stages never
+        // receive a real owner inbox, so no preview can grant owner access.
         ADMIN_EMAILS: isPreview ? "" : (process.env.ADMIN_EMAILS ?? ""),
         BETTER_AUTH_SECRET: Config.Redacted("BETTER_AUTH_SECRET"),
         BETTER_AUTH_URL: baseUrl,
