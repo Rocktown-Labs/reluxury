@@ -95,8 +95,10 @@ let stripeCalls: StripeCall[] = [];
 let sessions: Map<string, StripeSession>;
 let idempotentSessions: Map<string, StripeSession>;
 let idempotentRefunds: Map<string, Record<string, unknown>>;
+let refundsById: Map<string, Record<string, unknown>>;
 let nextSessionError: { message: string; status: number } | null;
 let nextExpireError: { message: string; status: number } | null;
+let nextRefundError: { message: string; status: number } | null;
 let sessionSequence: number;
 let refundSequence: number;
 
@@ -105,8 +107,10 @@ function resetStripeMockState() {
   sessions = new Map();
   idempotentSessions = new Map();
   idempotentRefunds = new Map();
+  refundsById = new Map();
   nextSessionError = null;
   nextExpireError = null;
+  nextRefundError = null;
   sessionSequence = 0;
   refundSequence = 0;
 }
@@ -233,7 +237,32 @@ async function stripeFetchMock(
     }
   }
 
+  if (method === "GET" && path.startsWith("/refunds?")) {
+    const query = new URLSearchParams(path.slice("/refunds?".length));
+    const paymentIntentId = query.get("payment_intent");
+    return stripeJson({
+      data: [...refundsById.values()].filter(
+        (storedRefund) => storedRefund.payment_intent === paymentIntentId
+      ),
+    });
+  }
+
+  const refundMatch = /^\/refunds\/([^/?]+)$/.exec(path);
+  if (method === "GET" && refundMatch) {
+    const refundId = decodeURIComponent(refundMatch[1] ?? "");
+    const storedRefund = refundsById.get(refundId);
+    if (!storedRefund) {
+      return stripeJson({ error: { message: "No such refund" } }, 404);
+    }
+    return stripeJson(storedRefund);
+  }
+
   if (method === "POST" && path === "/refunds") {
+    if (nextRefundError) {
+      const error = nextRefundError;
+      nextRefundError = null;
+      return stripeJson({ error: { message: error.message } }, error.status);
+    }
     const idempotencyKey = headers[STRIPE_HEADERS_KEY] ?? "";
     const existing = idempotentRefunds.get(idempotencyKey);
     if (existing) {
@@ -243,15 +272,24 @@ async function stripeFetchMock(
       throw new Error("Missing refund body");
     }
     refundSequence += 1;
+    const metadata: Record<string, string> = {};
+    for (const [key, value] of body.entries()) {
+      const match = /^metadata\[(.+)\]$/.exec(key);
+      if (match?.[1]) {
+        metadata[match[1]] = value;
+      }
+    }
     const refundObject = {
       amount: Number(body.get("amount")),
       charge: "ch_test_refund",
       id: `re_test_${refundSequence}`,
+      metadata,
       object: "refund",
       payment_intent: body.get("payment_intent"),
       status: "succeeded",
     };
     idempotentRefunds.set(idempotencyKey, refundObject);
+    refundsById.set(refundObject.id, refundObject);
     return stripeJson(refundObject);
   }
 
@@ -452,6 +490,20 @@ async function outboxRows() {
   );
 }
 
+async function refundRows(orderId: string) {
+  return queryAll<{
+    amount_cents: number;
+    id: string;
+    refund_key: string;
+    status: string;
+    stripe_refund_id: string | null;
+    stripe_status: string | null;
+  }>(
+    "select id, refund_key, amount_cents, status, stripe_refund_id, stripe_status from order_refunds where order_id=? order by refund_key",
+    orderId
+  );
+}
+
 async function webhookEvent() {
   return queryAll<{ id: string; type: string }>(
     "select id, type from payment_webhook_events order by id"
@@ -548,6 +600,7 @@ beforeEach(async () => {
   for (const table of [
     "notification_outbox",
     "payment_webhook_events",
+    "order_refunds",
     "order_items",
     "event_registrations",
     "cart_items",
@@ -1346,7 +1399,8 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       },
     ]);
 
-    // Retrying the same refund key returns the same Stripe refund and is a no-op.
+    // Retrying the same refund key returns the recorded summary without
+    // creating another Stripe refund or notification.
     const retriedRefund = await refund(placed.orderId, {
       amountCents: 2500,
       refundKey: firstKey,
@@ -1355,11 +1409,16 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       paymentStatus: "partially_refunded",
       refundedAmount: 25,
     });
-    expect(refundCalls()).toHaveLength(2);
-    expect(refundCalls()[1]?.headers[STRIPE_HEADERS_KEY]).toBe(
-      `admin-refund:${placed.orderId}:${firstKey}`
-    );
+    expect(refundCalls()).toHaveLength(1);
     expect(await outboxRows()).toHaveLength(outbox.length);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: firstKey,
+        status: "succeeded",
+        stripe_refund_id: "re_test_1",
+      }),
+    ]);
 
     // Over-refund is rejected before any Stripe request.
     const callsBeforeOver = stripeCalls.length;
@@ -1394,7 +1453,7 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       paymentStatus: "partially_refunded",
       refundedAmount: 50,
     });
-    expect(refundCalls()[2]?.body?.get("amount")).toBe("2500");
+    expect(refundCalls()[1]?.body?.get("amount")).toBe("2500");
     outbox = await outboxRows();
     expect(
       outbox.filter((row) => row.dedupe_key.startsWith("refund:re_test_2"))
@@ -1427,7 +1486,7 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       refundedAmount: 125,
       reservationStatus: "released",
     });
-    expect(refundCalls()[3]?.body?.get("amount")).toBe("7500");
+    expect(refundCalls()[2]?.body?.get("amount")).toBe("7500");
     expect((await getProduct("coat"))?.quantity).toBe(4);
     expect((await getProduct("ws-1"))?.quantity).toBe(4);
     expect(
@@ -1491,7 +1550,960 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
       paymentStatus: "refunded",
       refundedAmount: 125,
     });
+    expect(refundCalls()).toHaveLength(3);
+  });
+
+  it("records simultaneous distinct refunds that fit and restores stock and seats exactly once", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await seedWorkshop({
+      capacity: 4,
+      id: "ws-1",
+      price: 25,
+      title: "Mending Lab",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    await addCart("buyer", "ws-1", 1, "cart-ws");
+    const placed = await placeOrder("buyer");
+    const paid = await deliverWebhookRaw(
+      checkoutEvent("evt_paid_parallel", "checkout.session.completed", {
+        amount_total: 12_500,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_parallel_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    expect(paid.status).toBe(200);
+    const paidOutboxCount = (await outboxRows()).length;
+
+    const firstKey = crypto.randomUUID();
+    const secondKey = crypto.randomUUID();
+    const results = await Promise.all([
+      refund(placed.orderId, { amountCents: 5000, refundKey: firstKey }),
+      refund(placed.orderId, { amountCents: 7500, refundKey: secondKey }),
+    ]);
+    expect(results.every(Boolean)).toBe(true);
+
+    const refundCalls = () =>
+      stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls()).toHaveLength(2);
+    expect(
+      new Set(refundCalls().map((call) => call.headers[STRIPE_HEADERS_KEY]))
+    ).toEqual(
+      new Set([
+        `admin-refund:${placed.orderId}:${firstKey}`,
+        `admin-refund:${placed.orderId}:${secondKey}`,
+      ])
+    );
+    const refundAmounts = refundCalls().map((call) => call.body?.get("amount"));
+    expect(refundAmounts).toHaveLength(2);
+    expect(new Set(refundAmounts)).toEqual(new Set(["5000", "7500"]));
+
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+      status: "cancelled",
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      await queryAll(
+        "select status, payment_status from event_registrations where order_id=?",
+        placed.orderId
+      )
+    ).toEqual([{ payment_status: "refunded", status: "cancelled" }]);
+    expect(
+      await queryAll<{ product_id: string; quantity: number }>(
+        "select product_id, quantity from cart_items where user_id='buyer' order by product_id"
+      )
+    ).toEqual([
+      { product_id: "coat", quantity: 2 },
+      { product_id: "ws-1", quantity: 1 },
+    ]);
+    const parallelRefundRows = (await refundRows(placed.orderId)).map(
+      (row) => ({
+        amount_cents: row.amount_cents,
+        refund_key: row.refund_key,
+        status: row.status,
+      })
+    );
+    expect(parallelRefundRows).toHaveLength(2);
+    expect(parallelRefundRows).toEqual(
+      expect.arrayContaining([
+        { amount_cents: 5000, refund_key: firstKey, status: "succeeded" },
+        { amount_cents: 7500, refund_key: secondKey, status: "succeeded" },
+      ])
+    );
+
+    const refundOutbox = (await outboxRows()).filter(
+      (row) => row.kind === "admin_refund" || row.kind === "refund_confirmation"
+    );
+    expect(refundOutbox).toHaveLength(4);
+    expect(
+      refundOutbox.every(
+        (row) =>
+          row.dedupe_key.startsWith("refund:re_test_1") ||
+          row.dedupe_key.startsWith("refund:re_test_2")
+      )
+    ).toBe(true);
+    expect(
+      new Set(refundOutbox.map((row) => row.dedupe_key.split(":")[1]))
+    ).toEqual(new Set(["re_test_1", "re_test_2"]));
+    expect(await outboxRows()).toHaveLength(paidOutboxCount + 4);
+  });
+
+  it("rejects a concurrent distinct refund key that would exceed the remaining balance", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await seedWorkshop({
+      capacity: 4,
+      id: "ws-1",
+      price: 25,
+      title: "Mending Lab",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    await addCart("buyer", "ws-1", 1, "cart-ws");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_conflict", "checkout.session.completed", {
+        amount_total: 12_500,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_conflict_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+
+    const firstKey = crypto.randomUUID();
+    const secondKey = crypto.randomUUID();
+    const results = await Promise.allSettled([
+      refund(placed.orderId, { amountCents: 7500, refundKey: firstKey }),
+      refund(placed.orderId, { amountCents: 7500, refundKey: secondKey }),
+    ]);
+    const fulfilled = results.filter((result) => result.status === "fulfilled");
+    const rejected = results.filter((result) => result.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0]?.reason)).toContain(
+      "Refund exceeds the remaining paid amount"
+    );
+
+    const refundCalls = () =>
+      stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls()).toHaveLength(1);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 75,
+      reservationStatus: "committed",
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(2);
+    expect((await getProduct("ws-1"))?.quantity).toBe(3);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 7500,
+        status: "succeeded",
+      }),
+    ]);
+
+    // The losing key was never claimed, so retrying it still cannot over-refund.
+    const losingKey = results[0]?.status === "rejected" ? firstKey : secondKey;
+    await expect(
+      refund(placed.orderId, { amountCents: 7500, refundKey: losingKey })
+    ).rejects.toThrow("Refund exceeds the remaining paid amount");
+    expect(refundCalls()).toHaveLength(1);
+
+    const finalRefund = await refund(placed.orderId);
+    expect(finalRefund).toMatchObject({
+      orderStatus: "cancelled",
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    expect(refundCalls()).toHaveLength(2);
+    expect(refundCalls()[1]?.body?.get("amount")).toBe("5000");
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      await queryAll(
+        "select status, payment_status from event_registrations where order_id=?",
+        placed.orderId
+      )
+    ).toEqual([{ payment_status: "refunded", status: "cancelled" }]);
+    expect((await refundRows(placed.orderId)).map((row) => row.status)).toEqual(
+      ["succeeded", "succeeded"]
+    );
+
+    // A late older partial-refund webhook cannot downgrade the full refund or
+    // restore inventory a second time.
+    const outboxBefore = await outboxRows();
+    const lateWebhook = await deliverWebhookRaw({
+      data: {
+        object: {
+          amount_refunded: 7500,
+          id: "ch_test_conflict",
+          metadata: { orderId: placed.orderId },
+          object: "charge",
+          payment_intent: "pi_conflict_1",
+          refunds: {
+            data: [
+              {
+                amount: 7500,
+                id: "re_test_1",
+                metadata: {
+                  claimId: "",
+                  orderId: placed.orderId,
+                  refundKey: losingKey,
+                },
+              },
+            ],
+          },
+        },
+      },
+      id: "evt_charge_conflict_older",
+      livemode: false,
+      type: "charge.refunded",
+    });
+    expect(lateWebhook.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      (
+        await queryAll(
+          "select id from cart_items where user_id='buyer' and product_id='coat'"
+        )
+      ).length
+    ).toBe(1);
+    expect(await outboxRows()).toHaveLength(outboxBefore.length);
+  });
+
+  it("recovers pending refund claims after Stripe failures and crashes before or after Stripe", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await seedWorkshop({
+      capacity: 4,
+      id: "ws-1",
+      price: 25,
+      title: "Mending Lab",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    await addCart("buyer", "ws-1", 1, "cart-ws");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_recovery", "checkout.session.completed", {
+        amount_total: 12_500,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_recovery_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const paidOutboxCount = (await outboxRows()).length;
+
+    const firstKey = crypto.randomUUID();
+    nextRefundError = { message: "simulated outage", status: 500 };
+    await expect(
+      refund(placed.orderId, { amountCents: 2500, refundKey: firstKey })
+    ).rejects.toThrow("Stripe request failed (500): simulated outage");
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "paid",
+      refundedAmount: 0,
+    });
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: firstKey,
+        status: "pending",
+        stripe_refund_id: null,
+      }),
+    ]);
+    expect((await getProduct("coat"))?.quantity).toBe(2);
+    expect((await getProduct("ws-1"))?.quantity).toBe(3);
+
+    const recovered = await refund(placed.orderId, {
+      amountCents: 2500,
+      refundKey: firstKey,
+    });
+    expect(recovered).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    const refundCalls = () =>
+      stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls()).toHaveLength(2);
+    expect(
+      refundCalls().map((call) => call.headers[STRIPE_HEADERS_KEY])
+    ).toEqual([
+      `admin-refund:${placed.orderId}:${firstKey}`,
+      `admin-refund:${placed.orderId}:${firstKey}`,
+    ]);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: firstKey,
+        status: "succeeded",
+        stripe_refund_id: "re_test_1",
+      }),
+    ]);
+
+    const callsBeforeMismatch = stripeCalls.length;
+    await expect(
+      refund(placed.orderId, { amountCents: 2600, refundKey: firstKey })
+    ).rejects.toThrow("already used for a different amount");
+    expect(stripeCalls).toHaveLength(callsBeforeMismatch);
+
+    // Simulate one crash before Stripe was called and one after Stripe created
+    // the refund but before its response reached the database.
+    const beforeKey = crypto.randomUUID();
+    const afterKey = crypto.randomUUID();
+    const staleAt = Date.now() - 120_000;
+    await run(
+      "insert into order_refunds(id,order_id,refund_key,amount_cents,status,stripe_refund_id,stripe_status,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)",
+      "claim-before",
+      placed.orderId,
+      beforeKey,
+      1000,
+      "pending",
+      null,
+      null,
+      staleAt,
+      staleAt
+    );
+    await run(
+      "insert into order_refunds(id,order_id,refund_key,amount_cents,status,stripe_refund_id,stripe_status,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)",
+      "claim-after",
+      placed.orderId,
+      afterKey,
+      2000,
+      "pending",
+      null,
+      null,
+      staleAt,
+      staleAt
+    );
+    const alreadyCreatedRefund = {
+      amount: 2000,
+      charge: "ch_test_refund",
+      id: "re_recovered_after",
+      metadata: {
+        claimId: "claim-after",
+        orderId: placed.orderId,
+        refundKey: afterKey,
+      },
+      object: "refund",
+      payment_intent: "pi_recovery_1",
+      status: "succeeded",
+    };
+    refundsById.set("re_recovered_after", alreadyCreatedRefund);
+    idempotentRefunds.set(
+      `admin-refund:${placed.orderId}:${afterKey}`,
+      alreadyCreatedRefund
+    );
+
+    const newKey = crypto.randomUUID();
+    const finalRefund = await refund(placed.orderId, { refundKey: newKey });
+    expect(finalRefund).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
     expect(refundCalls()).toHaveLength(4);
+    expect(
+      refundCalls().map((call) => call.headers[STRIPE_HEADERS_KEY])
+    ).toEqual([
+      `admin-refund:${placed.orderId}:${firstKey}`,
+      `admin-refund:${placed.orderId}:${firstKey}`,
+      `admin-refund:${placed.orderId}:${beforeKey}`,
+      `admin-refund:${placed.orderId}:${newKey}`,
+    ]);
+    expect(
+      refundCalls().some(
+        (call) =>
+          call.headers[STRIPE_HEADERS_KEY] ===
+          `admin-refund:${placed.orderId}:${afterKey}`
+      )
+    ).toBe(false);
+    expect(
+      stripeCalls.some(
+        (call) =>
+          call.method === "GET" &&
+          call.path.startsWith("/refunds?payment_intent=")
+      )
+    ).toBe(true);
+
+    const ledger = await refundRows(placed.orderId);
+    expect(ledger).toHaveLength(4);
+    expect(
+      ledger.map((row) => ({
+        amount_cents: row.amount_cents,
+        refund_key: row.refund_key,
+        status: row.status,
+        stripe_refund_id: row.stripe_refund_id,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          amount_cents: 2500,
+          refund_key: firstKey,
+          status: "succeeded",
+          stripe_refund_id: "re_test_1",
+        },
+        {
+          amount_cents: 1000,
+          refund_key: beforeKey,
+          status: "succeeded",
+          stripe_refund_id: "re_test_2",
+        },
+        {
+          amount_cents: 2000,
+          refund_key: afterKey,
+          status: "succeeded",
+          stripe_refund_id: "re_recovered_after",
+        },
+        {
+          amount_cents: 7000,
+          refund_key: newKey,
+          status: "succeeded",
+          stripe_refund_id: "re_test_3",
+        },
+      ])
+    );
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      await queryAll(
+        "select status, payment_status from event_registrations where order_id=?",
+        placed.orderId
+      )
+    ).toEqual([{ payment_status: "refunded", status: "cancelled" }]);
+    expect(
+      (
+        await queryAll(
+          "select id from cart_items where user_id='buyer' order by product_id"
+        )
+      ).length
+    ).toBe(2);
+    expect(
+      (await outboxRows()).filter(
+        (row) =>
+          row.kind === "admin_refund" || row.kind === "refund_confirmation"
+      )
+    ).toHaveLength(8);
+    expect(await outboxRows()).toHaveLength(paidOutboxCount + 8);
+  });
+
+  it("releases a claim on a definitive Stripe rejection and allows a fresh key", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_rejection", "checkout.session.completed", {
+        amount_total: 10_000,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_rejection_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const paidOutboxCount = (await outboxRows()).length;
+    const rejectKey = crypto.randomUUID();
+    nextRefundError = {
+      message: "This PaymentIntent has already been refunded.",
+      status: 400,
+    };
+    await expect(
+      refund(placed.orderId, { amountCents: 2500, refundKey: rejectKey })
+    ).rejects.toThrow("Stripe request failed (400)");
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: rejectKey,
+        status: "failed",
+        stripe_status: "failed",
+      }),
+    ]);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "paid",
+      refundedAmount: 0,
+    });
+
+    const refundCalls = () =>
+      stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls()).toHaveLength(1);
+    await expect(
+      refund(placed.orderId, { amountCents: 2500, refundKey: rejectKey })
+    ).rejects.toThrow("This refund attempt failed at Stripe");
+    expect(refundCalls()).toHaveLength(1);
+
+    const freshKey = crypto.randomUUID();
+    await expect(
+      refund(placed.orderId, { amountCents: 2500, refundKey: freshKey })
+    ).resolves.toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    expect(refundCalls()).toHaveLength(2);
+    const rejectionLedger = await refundRows(placed.orderId);
+    expect(rejectionLedger).toHaveLength(2);
+    expect(
+      rejectionLedger.map((row) => ({
+        amount_cents: row.amount_cents,
+        refund_key: row.refund_key,
+        status: row.status,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        { amount_cents: 2500, refund_key: freshKey, status: "succeeded" },
+        { amount_cents: 2500, refund_key: rejectKey, status: "failed" },
+      ])
+    );
+    expect((await getProduct("coat"))?.quantity).toBe(2);
+    expect(
+      (await outboxRows()).filter((row) => row.dedupe_key.startsWith("refund:"))
+    ).toHaveLength(2);
+    expect(await outboxRows()).toHaveLength(paidOutboxCount + 2);
+  });
+
+  it("deduplicates concurrent calls that reuse the same refund key", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_same_key", "checkout.session.completed", {
+        amount_total: 10_000,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_same_key_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const paidOutboxCount = (await outboxRows()).length;
+    const key = crypto.randomUUID();
+    const results = await Promise.all([
+      refund(placed.orderId, { amountCents: 2500, refundKey: key }),
+      refund(placed.orderId, { amountCents: 2500, refundKey: key }),
+    ]);
+    expect(results.every(Boolean)).toBe(true);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    const refundCalls = stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls.length).toBeGreaterThanOrEqual(1);
+    expect(refundCalls.length).toBeLessThanOrEqual(2);
+    expect(
+      refundCalls.every(
+        (call) =>
+          call.headers[STRIPE_HEADERS_KEY] ===
+          `admin-refund:${placed.orderId}:${key}`
+      )
+    ).toBe(true);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 2500,
+        refund_key: key,
+        status: "succeeded",
+        stripe_refund_id: "re_test_1",
+      }),
+    ]);
+    expect(
+      (await outboxRows()).filter(
+        (row) =>
+          row.kind === "admin_refund" || row.kind === "refund_confirmation"
+      )
+    ).toHaveLength(2);
+    expect(await outboxRows()).toHaveLength(paidOutboxCount + 2);
+  });
+
+  it("absorbs an early full-refund webhook into a pending claim without double counting or restoration", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await seedWorkshop({
+      capacity: 4,
+      id: "ws-1",
+      price: 25,
+      title: "Mending Lab",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    await addCart("buyer", "ws-1", 1, "cart-ws");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_race", "checkout.session.completed", {
+        amount_total: 12_500,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_race_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const paidOutboxCount = (await outboxRows()).length;
+
+    const key = crypto.randomUUID();
+    const claimId = "claim-race";
+    const nowMs = Date.now();
+    await run(
+      "insert into order_refunds(id,order_id,refund_key,amount_cents,status,stripe_refund_id,stripe_status,created_at,updated_at) values(?,?,?,?,?,?,?,?,?)",
+      claimId,
+      placed.orderId,
+      key,
+      12_500,
+      "pending",
+      null,
+      null,
+      nowMs,
+      nowMs
+    );
+    const stripeRefund = {
+      amount: 12_500,
+      charge: "ch_test_refund",
+      id: "re_race_1",
+      metadata: {
+        claimId,
+        orderId: placed.orderId,
+        refundKey: key,
+      },
+      object: "refund",
+      payment_intent: "pi_race_1",
+      status: "succeeded",
+    };
+    refundsById.set("re_race_1", stripeRefund);
+    idempotentRefunds.set(
+      `admin-refund:${placed.orderId}:${key}`,
+      stripeRefund
+    );
+
+    // The webhook arrives before the admin response records the Stripe refund
+    // id (and without metadata/amount on the refund entry), creating a
+    // provisional external ledger row and restoring the order once.
+    const earlyWebhook = await deliverWebhookRaw({
+      data: {
+        object: {
+          amount_refunded: 12_500,
+          id: "ch_test_race",
+          metadata: { orderId: placed.orderId },
+          object: "charge",
+          payment_intent: "pi_race_1",
+          refunds: { data: [{ id: "re_race_1" }] },
+        },
+      },
+      id: "evt_charge_race_early",
+      livemode: false,
+      type: "charge.refunded",
+    });
+    expect(earlyWebhook.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 12_500,
+        id: claimId,
+        refund_key: key,
+        status: "pending",
+        stripe_refund_id: null,
+      }),
+      expect.objectContaining({
+        amount_cents: 12_500,
+        refund_key: "stripe:re_race_1",
+        status: "succeeded",
+        stripe_refund_id: "re_race_1",
+      }),
+    ]);
+    const earlyOutbox = await outboxRows();
+    expect(earlyOutbox).toHaveLength(paidOutboxCount + 2);
+
+    const adminResponse = await refund(placed.orderId, { refundKey: key });
+    expect(adminResponse).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    // The claim already exists at Stripe, so recovery adopts it from the
+    // list endpoint instead of issuing another refund request.
+    const refundCalls = stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls).toHaveLength(0);
+    expect(
+      stripeCalls.some(
+        (call) =>
+          call.method === "GET" &&
+          call.path === "/refunds?payment_intent=pi_race_1&limit=100"
+      )
+    ).toBe(true);
+    expect(await refundRows(placed.orderId)).toEqual([
+      expect.objectContaining({
+        amount_cents: 12_500,
+        id: claimId,
+        refund_key: key,
+        status: "succeeded",
+        stripe_refund_id: "re_race_1",
+      }),
+    ]);
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      await queryAll(
+        "select status, payment_status from event_registrations where order_id=?",
+        placed.orderId
+      )
+    ).toEqual([{ payment_status: "refunded", status: "cancelled" }]);
+    expect(
+      (await queryAll("select id from cart_items where user_id='buyer'")).length
+    ).toBe(2);
+    expect(await outboxRows()).toHaveLength(earlyOutbox.length);
+
+    // Replaying the same refund from a new webhook event id is still a no-op.
+    const duplicateWebhook = await deliverWebhookRaw({
+      data: {
+        object: {
+          amount_refunded: 12_500,
+          id: "ch_test_race",
+          metadata: { orderId: placed.orderId },
+          object: "charge",
+          payment_intent: "pi_race_1",
+          refunds: { data: [{ id: "re_race_1" }] },
+        },
+      },
+      id: "evt_charge_race_duplicate",
+      livemode: false,
+      type: "charge.refunded",
+    });
+    expect(duplicateWebhook.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      (await queryAll("select id from cart_items where user_id='buyer'")).length
+    ).toBe(2);
+    expect(await outboxRows()).toHaveLength(earlyOutbox.length);
+  });
+
+  it("reconciles external refunds, out-of-order cumulative webhooks, and remaining admin capacity", async () => {
+    await seedUser("buyer");
+    await seedProduct({
+      id: "coat",
+      price: 50,
+      quantity: 4,
+      title: "Wool Coat",
+    });
+    await seedWorkshop({
+      capacity: 4,
+      id: "ws-1",
+      price: 25,
+      title: "Mending Lab",
+    });
+    await addCart("buyer", "coat", 2, "cart-coat");
+    await addCart("buyer", "ws-1", 1, "cart-ws");
+    const placed = await placeOrder("buyer");
+    await deliverWebhookRaw(
+      checkoutEvent("evt_paid_external", "checkout.session.completed", {
+        amount_total: 12_500,
+        id: "cs_test_1",
+        metadata: { orderId: placed.orderId },
+        payment_intent: "pi_external_1",
+        payment_status: "paid",
+        status: "complete",
+      })
+    );
+    const paidOutboxCount = (await outboxRows()).length;
+
+    const externalChargeRefund = (
+      eventId: string,
+      data: {
+        amount: number;
+        cumulative: number;
+        refundId: string;
+        refundKey: string;
+      }
+    ) =>
+      deliverWebhookRaw({
+        data: {
+          object: {
+            amount_refunded: data.cumulative,
+            id: "ch_test_external",
+            metadata: { orderId: placed.orderId },
+            object: "charge",
+            payment_intent: "pi_external_1",
+            refunds: {
+              data: [
+                {
+                  amount: data.amount,
+                  id: data.refundId,
+                  metadata: {
+                    orderId: placed.orderId,
+                    refundKey: data.refundKey,
+                  },
+                },
+              ],
+            },
+          },
+        },
+        id: eventId,
+        livemode: false,
+        type: "charge.refunded",
+      });
+
+    const externalFirst = await externalChargeRefund("evt_external_1", {
+      amount: 2500,
+      cumulative: 2500,
+      refundId: "re_ext_1",
+      refundKey: "external-1",
+    });
+    expect(externalFirst.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 25,
+    });
+    const externalSecond = await externalChargeRefund("evt_external_2", {
+      amount: 2500,
+      cumulative: 5000,
+      refundId: "re_ext_2",
+      refundKey: "external-2",
+    });
+    expect(externalSecond.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 50,
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(2);
+    expect((await getProduct("ws-1"))?.quantity).toBe(3);
+    expect(
+      (await refundRows(placed.orderId)).map((row) => ({
+        amount_cents: row.amount_cents,
+        refund_key: row.refund_key,
+        status: row.status,
+      }))
+    ).toEqual([
+      {
+        amount_cents: 2500,
+        refund_key: "stripe:re_ext_1",
+        status: "succeeded",
+      },
+      {
+        amount_cents: 2500,
+        refund_key: "stripe:re_ext_2",
+        status: "succeeded",
+      },
+    ]);
+    const outboxAfterExternal = await outboxRows();
+    expect(outboxAfterExternal).toHaveLength(paidOutboxCount + 4);
+
+    // Out-of-order older cumulative webhook and a duplicate event id are no-ops.
+    const olderAfterNewer = await externalChargeRefund("evt_external_older", {
+      amount: 2500,
+      cumulative: 2500,
+      refundId: "re_ext_1",
+      refundKey: "external-1",
+    });
+    expect(olderAfterNewer.status).toBe(200);
+    const duplicateExternal = await externalChargeRefund("evt_external_2", {
+      amount: 2500,
+      cumulative: 5000,
+      refundId: "re_ext_2",
+      refundKey: "external-2",
+    });
+    expect(duplicateExternal.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "partially_refunded",
+      refundedAmount: 50,
+    });
+    expect(await outboxRows()).toHaveLength(outboxAfterExternal.length);
+
+    const finalRefund = await refund(placed.orderId);
+    expect(finalRefund).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    const refundCalls = stripeCalls.filter((call) => call.path === "/refunds");
+    expect(refundCalls).toHaveLength(1);
+    expect(refundCalls[0]?.body?.get("amount")).toBe("7500");
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      await queryAll(
+        "select status, payment_status from event_registrations where order_id=?",
+        placed.orderId
+      )
+    ).toEqual([{ payment_status: "refunded", status: "cancelled" }]);
+    expect(
+      (await queryAll("select id from cart_items where user_id='buyer'")).length
+    ).toBe(2);
+    expect(await refundRows(placed.orderId)).toHaveLength(3);
+
+    const outboxAfterFull = await outboxRows();
+    expect(outboxAfterFull).toHaveLength(paidOutboxCount + 6);
+    const latePartial = await externalChargeRefund(
+      "evt_external_late_partial",
+      {
+        amount: 2500,
+        cumulative: 2500,
+        refundId: "re_ext_1",
+        refundKey: "external-1",
+      }
+    );
+    expect(latePartial.status).toBe(200);
+    expect(await getOrder(placed.orderId)).toMatchObject({
+      paymentStatus: "refunded",
+      refundedAmount: 125,
+      reservationStatus: "released",
+    });
+    expect((await getProduct("coat"))?.quantity).toBe(4);
+    expect((await getProduct("ws-1"))?.quantity).toBe(4);
+    expect(
+      (await queryAll("select id from cart_items where user_id='buyer'")).length
+    ).toBe(2);
+    expect(await outboxRows()).toHaveLength(outboxAfterFull.length);
   });
 
   it("reconciles paid and expired sessions via sync and guards cancel/cancel-status ownership", async () => {

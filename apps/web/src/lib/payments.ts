@@ -6,6 +6,7 @@ import {
   events,
   notificationOutbox,
   orderItems,
+  orderRefunds,
   orders,
   products,
 } from "@reluxury/db/schema";
@@ -15,6 +16,7 @@ import {
   workshopConfirmHtml,
 } from "@reluxury/transactional";
 import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
 
 import type { AppDb } from "@/lib/db";
 import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
@@ -79,12 +81,62 @@ function orderIdFromSession(object: Record<string, unknown>): string | null {
 }
 
 function refundIdFromCharge(object: Record<string, unknown>): string | null {
-  const refunds = object.refunds as
-    | { data?: { id?: unknown }[] }
-    | null
-    | undefined;
+  const refunds = object.refunds as { data?: unknown[] } | null | undefined;
   const first = refunds?.data?.[0];
-  return typeof first?.id === "string" ? first.id : null;
+  if (first && typeof first === "object" && "id" in first) {
+    const { id } = first as { id?: unknown };
+    return typeof id === "string" ? id : null;
+  }
+  return null;
+}
+
+interface RefundMetadata {
+  claimId?: string | null;
+  orderId?: string | null;
+  refundKey?: string | null;
+}
+
+interface StripeRefundEntry {
+  amount?: number | null;
+  id: string;
+  metadata?: RefundMetadata | null;
+}
+
+function normalizeRefundMetadata(value: unknown): RefundMetadata | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    claimId: typeof record.claimId === "string" ? record.claimId : null,
+    orderId: typeof record.orderId === "string" ? record.orderId : null,
+    refundKey: typeof record.refundKey === "string" ? record.refundKey : null,
+  };
+}
+
+function refundEntriesFromCharge(
+  object: Record<string, unknown>
+): StripeRefundEntry[] {
+  const refunds = object.refunds as { data?: unknown[] } | null | undefined;
+  if (!Array.isArray(refunds?.data)) {
+    return [];
+  }
+  const entries: StripeRefundEntry[] = [];
+  for (const item of refunds.data) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.id !== "string" || !record.id) {
+      continue;
+    }
+    entries.push({
+      amount: typeof record.amount === "number" ? record.amount : null,
+      id: record.id,
+      metadata: normalizeRefundMetadata(record.metadata),
+    });
+  }
+  return entries;
 }
 
 function orderIdFromCharge(object: Record<string, unknown>): string | null {
@@ -305,13 +357,15 @@ async function runBatch(
 
 async function buildReservationRestoreStatements(
   db: AppDb,
-  order: OrderRow
+  order: OrderRow,
+  guard?: SQL
 ): Promise<BatchStatement[]> {
   const items = await db.query.orderItems.findMany({
     where: eq(orderItems.orderId, order.id),
   });
   const { workshopIds } = await workshopItems(db, items);
   const statements: BatchStatement[] = [];
+  const effectiveGuard = guard ?? sql`1 = 1`;
 
   for (const item of items) {
     if (workshopIds.has(item.productId)) {
@@ -321,7 +375,7 @@ async function buildReservationRestoreStatements(
       db
         .update(products)
         .set({ quantity: sql`${products.quantity} + ${item.quantity}` })
-        .where(eq(products.id, item.productId))
+        .where(and(eq(products.id, item.productId), effectiveGuard))
     );
   }
 
@@ -332,44 +386,37 @@ async function buildReservationRestoreStatements(
       .where(
         and(
           eq(consignmentItems.soldOrderId, order.id),
-          eq(consignmentItems.status, "sold_online")
+          eq(consignmentItems.status, "sold_online"),
+          effectiveGuard
         )
       )
   );
 
   if (order.userId && items.length > 0) {
-    const existingCart = await db.query.cartItems.findMany({
-      where: eq(cartItems.userId, order.userId),
-    });
-    const cartKeys = new Set(
-      existingCart.map((line) => `${line.productId}:${line.size ?? ""}`)
-    );
+    const nowMs = Date.now();
     for (const item of items) {
-      const key = `${item.productId}:${item.size ?? ""}`;
-      if (cartKeys.has(key)) {
-        continue;
-      }
-      cartKeys.add(key);
       statements.push(
-        db.insert(cartItems).values({
-          id: crypto.randomUUID(),
-          productId: item.productId,
-          quantity: item.quantity,
-          size: item.size,
-          userId: order.userId,
-        })
+        db.insert(cartItems).select(sql`
+            SELECT
+              ${nowMs},
+              ${crypto.randomUUID()},
+              ${item.productId},
+              ${item.quantity},
+              ${item.size},
+              ${nowMs},
+              ${order.userId}
+            WHERE ${effectiveGuard}
+              AND NOT EXISTS (
+                SELECT 1 FROM cart_items
+                WHERE user_id = ${order.userId}
+                  AND product_id = ${item.productId}
+                  AND size IS ${item.size}
+              )
+          `)
       );
     }
   }
   return statements;
-}
-
-async function restoreOrderInventoryAndSeats(
-  db: AppDb,
-  order: OrderRow
-): Promise<void> {
-  const statements = await buildReservationRestoreStatements(db, order);
-  await runBatch(db, statements);
 }
 
 export async function releaseOrderReservation(
@@ -458,17 +505,23 @@ export async function releaseOrderReservation(
       }
       cartKeys.add(key);
       statements.push(
-        db.run(sql`
-          INSERT INTO cart_items (id, user_id, product_id, quantity, size, created_at, updated_at)
-          SELECT ${crypto.randomUUID()}, ${order.userId}, ${item.productId}, ${item.quantity}, ${item.size}, ${nowMs}, ${nowMs}
-          WHERE ${orderGuard}
-            AND NOT EXISTS (
-              SELECT 1 FROM cart_items
-              WHERE user_id = ${order.userId}
-                AND product_id = ${item.productId}
-                AND size IS ${item.size}
-            )
-        `)
+        db.insert(cartItems).select(sql`
+            SELECT
+              ${nowMs},
+              ${crypto.randomUUID()},
+              ${item.productId},
+              ${item.quantity},
+              ${item.size},
+              ${nowMs},
+              ${order.userId}
+            WHERE ${orderGuard}
+              AND NOT EXISTS (
+                SELECT 1 FROM cart_items
+                WHERE user_id = ${order.userId}
+                  AND product_id = ${item.productId}
+                  AND size IS ${item.size}
+              )
+          `)
       );
     }
   }
@@ -679,13 +732,511 @@ export async function markOrderPaid(
   return current;
 }
 
-export async function applyOrderRefund(
+type RefundClaimRow = typeof orderRefunds.$inferSelect;
+
+export interface ClaimOrderRefundResult {
+  claim: RefundClaimRow;
+  created: boolean;
+  order: OrderRow;
+}
+
+/**
+ * Atomically reserves refundable capacity for an idempotent refund attempt.
+ * A single INSERT ... SELECT checks committed refunds plus pending claims, so
+ * two different refund keys can never both claim the same remaining balance.
+ */
+export async function claimOrderRefund(
+  db: AppDb,
+  input: { amountCents?: number | null; orderId: string; refundKey: string }
+): Promise<ClaimOrderRefundResult> {
+  const requestedCents =
+    typeof input.amountCents === "number"
+      ? Math.round(input.amountCents)
+      : null;
+  if (
+    requestedCents !== null &&
+    (!Number.isSafeInteger(requestedCents) || requestedCents <= 0)
+  ) {
+    throw new Error("Refund amount must be a positive number of cents");
+  }
+
+  const claimId = crypto.randomUUID();
+  const nowMs = Date.now();
+  await db.run(sql`
+    INSERT INTO order_refunds (
+      id, order_id, refund_key, amount_cents, status, created_at, updated_at
+    )
+    SELECT
+      ${claimId},
+      eligible.id,
+      ${input.refundKey},
+      CASE
+        WHEN ${requestedCents} IS NULL THEN eligible.remaining_cents
+        ELSE ${requestedCents}
+      END,
+      'pending',
+      ${nowMs},
+      ${nowMs}
+    FROM (
+      SELECT
+        o.id,
+        CAST(
+          ROUND(o.total * 100) - COALESCE((
+            SELECT SUM(r.amount_cents)
+            FROM order_refunds r
+            WHERE r.order_id = o.id
+              AND r.status IN ('pending', 'succeeded')
+          ), 0) AS INTEGER
+        ) AS remaining_cents
+      FROM orders o
+      WHERE o.id = ${input.orderId}
+        AND o.payment_status IN ('paid', 'partially_refunded')
+        AND o.stripe_payment_intent_id IS NOT NULL
+    ) AS eligible
+    WHERE eligible.remaining_cents > 0
+      AND (${requestedCents} IS NULL OR eligible.remaining_cents >= ${requestedCents})
+    ON CONFLICT(order_id, refund_key) DO NOTHING
+  `);
+
+  const claim = await db.query.orderRefunds.findFirst({
+    where: and(
+      eq(orderRefunds.orderId, input.orderId),
+      eq(orderRefunds.refundKey, input.refundKey)
+    ),
+  });
+  const order = await db.query.orders.findFirst({
+    where: eq(orders.id, input.orderId),
+  });
+  if (!order) {
+    throw new Error("Order not found");
+  }
+  if (claim) {
+    if (
+      claim.id !== claimId &&
+      requestedCents !== null &&
+      claim.amountCents !== requestedCents
+    ) {
+      throw new Error(
+        "This refund key was already used for a different amount"
+      );
+    }
+    return { claim, created: claim.id === claimId, order };
+  }
+
+  if (
+    order.paymentStatus !== "paid" &&
+    order.paymentStatus !== "partially_refunded"
+  ) {
+    throw new Error(
+      order.paymentStatus === "refunded"
+        ? "Nothing left to refund"
+        : "Only paid orders can be refunded"
+    );
+  }
+  if (!order.stripePaymentIntentId) {
+    throw new Error("Order has no Stripe payment to refund");
+  }
+  const [used] = await db
+    .select({
+      total: sql<number>`COALESCE(SUM(${orderRefunds.amountCents}), 0)`,
+    })
+    .from(orderRefunds)
+    .where(
+      and(
+        eq(orderRefunds.orderId, input.orderId),
+        inArray(orderRefunds.status, ["pending", "succeeded"])
+      )
+    );
+  const remainingCents =
+    Math.round(order.total * 100) - Number(used?.total ?? 0);
+  throw new Error(
+    remainingCents <= 0
+      ? "Nothing left to refund"
+      : "Refund exceeds the remaining paid amount"
+  );
+}
+
+async function buildOrderRefundApplyStatements(
+  db: AppDb,
+  order: OrderRow,
+  input: { paymentIntentId?: string | null; refundId?: string | null }
+): Promise<BatchStatement[]> {
+  const totalCents = Math.round(order.total * 100);
+  const succeededCentsSql = sql`COALESCE((SELECT SUM(r.amount_cents) FROM order_refunds r WHERE r.order_id = ${order.id} AND r.status = 'succeeded'), 0)`;
+  const fullRefundSql = sql`(${succeededCentsSql} >= ${totalCents})`;
+  const restoreGuard = sql`EXISTS (
+    SELECT 1 FROM orders o
+    WHERE o.id = ${order.id}
+      AND o.reservation_status = 'committed'
+      AND ${succeededCentsSql} >= ${totalCents}
+  )`;
+  const restoreStatements = await buildReservationRestoreStatements(
+    db,
+    order,
+    restoreGuard
+  );
+  return [
+    db
+      .update(eventRegistrations)
+      .set({ paymentStatus: "refunded", status: "cancelled" })
+      .where(and(eq(eventRegistrations.orderId, order.id), fullRefundSql)),
+    ...restoreStatements,
+    db
+      .update(orders)
+      .set({
+        paymentStatus: sql<string>`CASE WHEN ${fullRefundSql} THEN 'refunded' ELSE 'partially_refunded' END`,
+        refundedAmount: sql<number>`(${succeededCentsSql}) / 100.0`,
+        reservationStatus: sql<string>`CASE WHEN ${fullRefundSql} THEN 'released' ELSE reservation_status END`,
+        status: sql<string>`CASE WHEN ${fullRefundSql} THEN 'cancelled' ELSE status END`,
+        stripePaymentIntentId: sql<
+          string | null
+        >`COALESCE(${input.paymentIntentId ?? null}, stripe_payment_intent_id)`,
+        stripeRefundId: sql<
+          string | null
+        >`COALESCE(${input.refundId ?? null}, stripe_refund_id)`,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(orders.id, order.id), sql`${succeededCentsSql} > 0`))
+      .returning(),
+  ];
+}
+
+export async function failOrderRefundClaim(
+  db: AppDb,
+  claim: Pick<RefundClaimRow, "id">,
+  reason: string,
+  stripeStatus: string = /cancel/i.test(reason) ? "canceled" : "failed"
+): Promise<void> {
+  await db
+    .update(orderRefunds)
+    .set({
+      lastError: reason,
+      status: "failed",
+      stripeStatus,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(eq(orderRefunds.id, claim.id), eq(orderRefunds.status, "pending"))
+    );
+}
+
+export async function completeOrderRefundClaim(
+  db: AppDb,
+  input: {
+    claimId: string;
+    orderId: string;
+    paymentIntentId?: string | null;
+    refundId?: string | null;
+    stripeStatus?: string | null;
+  }
+): Promise<{
+  order: OrderRow | null;
+  refunded: boolean;
+  status: "failed" | "pending" | "succeeded";
+}> {
+  const claim = await db.query.orderRefunds.findFirst({
+    where: and(
+      eq(orderRefunds.id, input.claimId),
+      eq(orderRefunds.orderId, input.orderId)
+    ),
+  });
+  const order = await db.query.orders.findFirst({
+    where: eq(orders.id, input.orderId),
+  });
+  if (!claim || !order) {
+    return { order: order ?? null, refunded: false, status: "failed" };
+  }
+  if (claim.status === "succeeded") {
+    return { order, refunded: false, status: "succeeded" };
+  }
+  if (claim.status === "failed") {
+    return { order, refunded: false, status: "failed" };
+  }
+
+  const stripeStatus = input.stripeStatus ?? "succeeded";
+  if (stripeStatus === "failed" || stripeStatus === "canceled") {
+    await failOrderRefundClaim(db, claim, `Stripe refund ${stripeStatus}`);
+    return { order, refunded: false, status: "failed" };
+  }
+  if (stripeStatus !== "succeeded") {
+    await db
+      .update(orderRefunds)
+      .set({
+        stripeRefundId: sql<
+          string | null
+        >`COALESCE(${input.refundId ?? null}, stripe_refund_id)`,
+        stripeStatus,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(orderRefunds.id, claim.id), eq(orderRefunds.status, "pending"))
+      );
+    return { order, refunded: false, status: "pending" };
+  }
+
+  const statements: BatchStatement[] = [];
+  if (input.refundId) {
+    // A webhook can arrive before the admin response records the claim's
+    // Stripe refund id. Absorb any provisional external ledger row for the
+    // same Stripe refund so the amount is counted once.
+    statements.push(
+      db
+        .delete(orderRefunds)
+        .where(
+          and(
+            eq(orderRefunds.orderId, order.id),
+            eq(orderRefunds.stripeRefundId, input.refundId),
+            sql`${orderRefunds.id} != ${claim.id}`
+          )
+        )
+    );
+  }
+  const claimUpdateIndex = statements.length;
+  statements.push(
+    db
+      .update(orderRefunds)
+      .set({
+        lastError: null,
+        status: "succeeded",
+        stripeRefundId: input.refundId ?? claim.stripeRefundId,
+        stripeStatus: "succeeded",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(orderRefunds.id, claim.id),
+          eq(orderRefunds.orderId, order.id),
+          eq(orderRefunds.status, "pending")
+        )
+      )
+      .returning()
+  );
+  statements.push(
+    ...(await buildOrderRefundApplyStatements(db, order, {
+      paymentIntentId: input.paymentIntentId,
+      refundId: input.refundId,
+    }))
+  );
+
+  const results = await runBatch(db, statements);
+  const changedRows = results[claimUpdateIndex];
+  const changed = Array.isArray(changedRows) && changedRows.length > 0;
+  const last = results.at(-1);
+  const updated =
+    Array.isArray(last) && last.length > 0
+      ? (last[0] as OrderRow)
+      : await db.query.orders.findFirst({ where: eq(orders.id, order.id) });
+  if (changed && updated) {
+    await captureRefundNotifications(
+      db,
+      updated,
+      claim.amountCents,
+      input.refundId ?? claim.stripeRefundId ?? null
+    );
+  }
+  return { order: updated ?? null, refunded: changed, status: "succeeded" };
+}
+
+async function findRefundLedgerRow(
+  db: AppDb,
+  orderId: string,
+  input: {
+    claimId?: string | null;
+    refundId?: string | null;
+    refundKey?: string | null;
+  }
+): Promise<RefundClaimRow | null> {
+  if (input.refundId) {
+    const row = await db.query.orderRefunds.findFirst({
+      where: and(
+        eq(orderRefunds.orderId, orderId),
+        eq(orderRefunds.stripeRefundId, input.refundId)
+      ),
+    });
+    if (row) {
+      return row;
+    }
+  }
+  if (input.claimId) {
+    const row = await db.query.orderRefunds.findFirst({
+      where: and(
+        eq(orderRefunds.orderId, orderId),
+        eq(orderRefunds.id, input.claimId)
+      ),
+    });
+    if (row) {
+      return row;
+    }
+  }
+  if (input.refundKey) {
+    const row = await db.query.orderRefunds.findFirst({
+      where: and(
+        eq(orderRefunds.orderId, orderId),
+        eq(orderRefunds.refundKey, input.refundKey)
+      ),
+    });
+    if (row) {
+      return row;
+    }
+  }
+  return null;
+}
+
+async function recordExternalSucceededRefund(
+  db: AppDb,
+  order: OrderRow,
+  input: {
+    amountCents: number;
+    cumulative?: boolean;
+    paymentIntentId?: string | null;
+    refundId?: string | null;
+  }
+): Promise<OrderRow> {
+  const amountCents = Math.max(0, Math.round(input.amountCents));
+  if (amountCents <= 0) {
+    return order;
+  }
+  const refundKey = input.refundId
+    ? `stripe:${input.refundId}`
+    : `stripe:amount:${amountCents}`;
+  const rowId = crypto.randomUUID();
+  const nowMs = Date.now();
+  const ledgerSumSql = sql`COALESCE((SELECT SUM(r.amount_cents) FROM order_refunds r WHERE r.order_id = eligible.id AND r.status = 'succeeded'), 0)`;
+  const amountSql = input.cumulative
+    ? sql`(${amountCents} - ${ledgerSumSql})`
+    : sql`${amountCents}`;
+  const positiveGuardSql = input.cumulative
+    ? sql`(${amountCents} - ${ledgerSumSql}) > 0`
+    : sql`1 = 1`;
+  const refundIdGuard = input.refundId
+    ? sql`AND NOT EXISTS (
+        SELECT 1 FROM order_refunds r
+        WHERE r.stripe_refund_id = ${input.refundId}
+      )`
+    : sql``;
+
+  const insertStatement = db
+    .insert(orderRefunds)
+    .select(sql`
+      SELECT
+        ${amountSql},
+        ${nowMs},
+        ${rowId},
+        NULL,
+        eligible.id,
+        ${refundKey},
+        'succeeded',
+        ${input.refundId ?? null},
+        'succeeded',
+        ${nowMs}
+      FROM (SELECT o.id FROM orders o WHERE o.id = ${order.id}) AS eligible
+      WHERE ${positiveGuardSql}
+        AND NOT EXISTS (
+          SELECT 1 FROM order_refunds r
+          WHERE r.order_id = eligible.id AND r.refund_key = ${refundKey}
+        )
+        ${refundIdGuard}
+    `)
+    .onConflictDoNothing();
+  const applyStatements = await buildOrderRefundApplyStatements(db, order, {
+    paymentIntentId: input.paymentIntentId,
+    refundId: input.refundId,
+  });
+  const results = await runBatch(db, [insertStatement, ...applyStatements]);
+  const last = results.at(-1);
+  const updated =
+    Array.isArray(last) && last.length > 0
+      ? (last[0] as OrderRow)
+      : await db.query.orders.findFirst({ where: eq(orders.id, order.id) });
+  const ledgerRow = await db.query.orderRefunds.findFirst({
+    where: and(
+      eq(orderRefunds.orderId, order.id),
+      eq(orderRefunds.refundKey, refundKey)
+    ),
+  });
+  if (updated && ledgerRow?.status === "succeeded") {
+    await captureRefundNotifications(
+      db,
+      updated,
+      ledgerRow.amountCents,
+      input.refundId ?? ledgerRow.stripeRefundId ?? null
+    );
+  }
+  return updated ?? order;
+}
+
+async function reconcileSingleStripeRefund(
+  db: AppDb,
+  order: OrderRow,
+  input: {
+    amountCents: number;
+    cumulative?: boolean;
+    paymentIntentId?: string | null;
+    refundId?: string | null;
+    refundMetadata?: RefundMetadata | null;
+    stripeStatus?: string | null;
+  }
+): Promise<OrderRow> {
+  const row = await findRefundLedgerRow(db, order.id, {
+    claimId: input.refundMetadata?.claimId,
+    refundId: input.refundId,
+    refundKey: input.refundMetadata?.refundKey,
+  });
+  const stripeStatus = input.stripeStatus ?? "succeeded";
+  if (row) {
+    if (row.status === "succeeded" || row.status === "failed") {
+      return order;
+    }
+    if (stripeStatus === "failed" || stripeStatus === "canceled") {
+      await failOrderRefundClaim(db, row, `Stripe refund ${stripeStatus}`);
+      return order;
+    }
+    if (stripeStatus !== "succeeded") {
+      await db
+        .update(orderRefunds)
+        .set({
+          stripeRefundId: sql<
+            string | null
+          >`COALESCE(${input.refundId ?? null}, stripe_refund_id)`,
+          stripeStatus,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(eq(orderRefunds.id, row.id), eq(orderRefunds.status, "pending"))
+        );
+      return order;
+    }
+    const completed = await completeOrderRefundClaim(db, {
+      claimId: row.id,
+      orderId: order.id,
+      paymentIntentId: input.paymentIntentId,
+      refundId: input.refundId ?? row.stripeRefundId,
+      stripeStatus: "succeeded",
+    });
+    return completed.order ?? order;
+  }
+  if (stripeStatus !== "succeeded") {
+    return order;
+  }
+  return recordExternalSucceededRefund(db, order, {
+    amountCents: input.amountCents,
+    cumulative: input.cumulative,
+    paymentIntentId: input.paymentIntentId,
+    refundId: input.refundId,
+  });
+}
+
+export async function reconcileStripeRefundEvent(
   db: AppDb,
   input: {
     amountCents: number;
+    cumulative?: boolean;
     orderId?: string | null;
     paymentIntentId?: string | null;
     refundId?: string | null;
+    refundMetadata?: RefundMetadata | null;
+    refunds?: StripeRefundEntry[];
+    stripeStatus?: string | null;
   }
 ): Promise<OrderRow | null> {
   let order: OrderRow | undefined;
@@ -702,65 +1253,35 @@ export async function applyOrderRefund(
   if (!order) {
     return null;
   }
-  if (
-    input.refundId &&
-    order.stripeRefundId === input.refundId &&
-    (order.paymentStatus === "refunded" ||
-      order.paymentStatus === "partially_refunded")
-  ) {
-    return order;
+
+  const entries = input.refunds ?? [];
+  const haveAllAmounts =
+    entries.length > 0 &&
+    entries.every((entry) => typeof entry.amount === "number");
+  if (haveAllAmounts) {
+    let latest = order;
+    for (const entry of entries) {
+      latest = await reconcileSingleStripeRefund(db, latest, {
+        amountCents: entry.amount as number,
+        cumulative: false,
+        paymentIntentId: input.paymentIntentId,
+        refundId: entry.id,
+        refundMetadata: entry.metadata ?? null,
+        stripeStatus: "succeeded",
+      });
+    }
+    return latest;
   }
 
-  const totalCents = Math.round(order.total * 100);
-  const previousRefundedCents = Math.round(order.refundedAmount * 100);
-  const requestedCents = Math.max(0, Math.round(input.amountCents));
-  const refundedCents = Math.min(
-    totalCents,
-    Math.max(previousRefundedCents, requestedCents)
-  );
-  if (refundedCents === previousRefundedCents) {
-    return order;
-  }
-  const isFullRefund = refundedCents >= totalCents;
-  const paymentStatus = isFullRefund ? "refunded" : "partially_refunded";
-  const refundedAmount = refundedCents / 100;
-  const refundDeltaCents = refundedCents - previousRefundedCents;
-
-  const shouldRelease = isFullRefund && order.reservationStatus !== "released";
-  const [updated] = await db
-    .update(orders)
-    .set({
-      paymentStatus,
-      refundedAmount,
-      reservationStatus: isFullRefund ? "released" : order.reservationStatus,
-      status: isFullRefund ? "cancelled" : order.status,
-      stripePaymentIntentId:
-        input.paymentIntentId ?? order.stripePaymentIntentId,
-      stripeRefundId: input.refundId ?? order.stripeRefundId,
-    })
-    .where(eq(orders.id, order.id))
-    .returning();
-  if (!updated) {
-    return null;
-  }
-
-  if (isFullRefund) {
-    await db
-      .update(eventRegistrations)
-      .set({ paymentStatus: "refunded", status: "cancelled" })
-      .where(eq(eventRegistrations.orderId, order.id));
-  }
-  if (shouldRelease) {
-    await restoreOrderInventoryAndSeats(db, updated);
-  }
-
-  await captureRefundNotifications(
-    db,
-    updated,
-    refundDeltaCents,
-    input.refundId ?? null
-  );
-  return updated;
+  const metadata = input.refundMetadata ?? entries[0]?.metadata ?? null;
+  return reconcileSingleStripeRefund(db, order, {
+    amountCents: input.amountCents,
+    cumulative: input.cumulative,
+    paymentIntentId: input.paymentIntentId,
+    refundId: input.refundId ?? entries[0]?.id ?? null,
+    refundMetadata: metadata,
+    stripeStatus: input.stripeStatus ?? "succeeded",
+  });
 }
 
 export async function processStripeEvent(
@@ -812,16 +1333,34 @@ export async function processStripeEvent(
       return;
     }
     case "charge.refunded": {
-      await applyOrderRefund(db, {
+      await reconcileStripeRefundEvent(db, {
         amountCents:
           typeof object.amount_refunded === "number"
             ? object.amount_refunded
             : (() => {
                 throw new Error("charge.refunded missing amount_refunded");
               })(),
+        cumulative: true,
         orderId: orderIdFromCharge(object),
         paymentIntentId: stripeId(object.payment_intent),
         refundId: refundIdFromCharge(object),
+        refunds: refundEntriesFromCharge(object),
+      });
+      return;
+    }
+    case "charge.refund.updated":
+    case "refund.updated": {
+      const metadata = normalizeRefundMetadata(object.metadata);
+      await reconcileStripeRefundEvent(db, {
+        amountCents:
+          typeof object.amount === "number" ? Math.round(object.amount) : 0,
+        cumulative: false,
+        orderId: metadata?.orderId ?? orderIdFromCharge(object),
+        paymentIntentId: stripeId(object.payment_intent),
+        refundId: stripeId(object.id),
+        refundMetadata: metadata,
+        stripeStatus:
+          typeof object.status === "string" ? object.status : "succeeded",
       });
       return;
     }

@@ -18,6 +18,7 @@ export interface StripeRefund {
   amount: number;
   charge: string | null;
   id: string;
+  metadata?: Record<string, string> | null;
   payment_intent: string | null;
   status: string;
 }
@@ -121,6 +122,27 @@ function appendLineItems(
   }
 }
 
+export class StripeRequestError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(`Stripe request failed (${status}): ${message}`);
+    this.name = "StripeRequestError";
+    this.status = status;
+  }
+}
+
+/** Stripe rejected the request itself; the refund was not created. */
+export function isDefinitiveStripeRejection(error: unknown): boolean {
+  return (
+    error instanceof StripeRequestError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 409 &&
+    error.status !== 429
+  );
+}
+
 async function stripeRequest<T>(
   path: string,
   input: {
@@ -155,10 +177,9 @@ async function stripeRequest<T>(
     error?: { message?: string };
   };
   if (!response.ok) {
-    throw new Error(
-      `Stripe request failed (${response.status}): ${
-        json.error?.message ?? "Unknown error"
-      }`
+    throw new StripeRequestError(
+      response.status,
+      json.error?.message ?? "Unknown error"
     );
   }
   return json as T;
@@ -219,6 +240,7 @@ export async function retrieveStripeCheckoutSession(
 export async function createStripeRefund(input: {
   amountCents?: number;
   idempotencyKey: string;
+  metadata?: Record<string, string>;
   orderId: string;
   paymentIntentId: string;
 }): Promise<StripeRefund> {
@@ -228,10 +250,29 @@ export async function createStripeRefund(input: {
     payment_intent: input.paymentIntentId,
     reason: "requested_by_customer",
   });
+  for (const [key, value] of Object.entries(input.metadata ?? {})) {
+    form.set(`metadata[${key}]`, value);
+  }
   return stripeRequest<StripeRefund>("/refunds", {
     body: form,
     idempotencyKey: input.idempotencyKey,
   });
+}
+
+export async function retrieveStripeRefund(
+  refundId: string
+): Promise<StripeRefund> {
+  return stripeRequest<StripeRefund>(
+    `/refunds/${encodeURIComponent(refundId)}`
+  );
+}
+
+export async function listStripeRefunds(
+  paymentIntentId: string
+): Promise<{ data: StripeRefund[] }> {
+  return stripeRequest<{ data: StripeRefund[] }>(
+    `/refunds?payment_intent=${encodeURIComponent(paymentIntentId)}&limit=100`
+  );
 }
 
 export async function expireStripeCheckoutSession(

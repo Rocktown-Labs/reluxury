@@ -245,6 +245,10 @@ function AdminOrderDetailComponent() {
       data: { amountCents?: number; orderId: string; refundKey: string };
     }) => adminRefundOrder(variables),
     onError: (err) => {
+      if (err.message?.includes("Start a new refund")) {
+        lastRefundAttemptRef.current = null;
+        setRefundKey(crypto.randomUUID());
+      }
       toast.error(err.message || "Failed to refund order payment.");
     },
     onSuccess: async () => {

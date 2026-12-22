@@ -201,9 +201,52 @@ export const orders = sqliteTable(
 
 export const ordersRelations = relations(orders, ({ one, many }) => ({
   items: many(orderItems),
+  refunds: many(orderRefunds),
   user: one(user, {
     fields: [orders.userId],
     references: [user.id],
+  }),
+}));
+
+export const orderRefunds = sqliteTable(
+  "order_refunds",
+  {
+    amountCents: integer("amount_cents").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    id: text("id").primaryKey(),
+    lastError: text("last_error"),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    refundKey: text("refund_key").notNull(),
+    status: text("status", {
+      enum: ["pending", "succeeded", "failed"],
+    })
+      .default("pending")
+      .notNull(),
+    stripeRefundId: text("stripe_refund_id"),
+    stripeStatus: text("stripe_status"),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index("order_refunds_order_idx").on(table.orderId),
+    uniqueIndex("order_refunds_order_refund_key_idx").on(
+      table.orderId,
+      table.refundKey
+    ),
+    uniqueIndex("order_refunds_stripe_refund_idx").on(table.stripeRefundId),
+  ]
+);
+
+export const orderRefundsRelations = relations(orderRefunds, ({ one }) => ({
+  order: one(orders, {
+    fields: [orderRefunds.orderId],
+    references: [orders.id],
   }),
 }));
 
