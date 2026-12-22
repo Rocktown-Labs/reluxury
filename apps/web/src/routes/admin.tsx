@@ -179,7 +179,7 @@ export const Route = createFileRoute("/admin")({
   beforeLoad: async () => {
     const session = await getUser();
     const staff = (session as any)?.staff;
-    if (!session || (session.user.role !== "admin" && !staff)) {
+    if (!session || !staff?.isActive) {
       throw redirect({ to: "/" });
     }
     return { session };
@@ -187,13 +187,15 @@ export const Route = createFileRoute("/admin")({
   component: AdminComponent,
   loader: async ({ context }) => {
     const session = (context as { session?: any })?.session;
+    const staff = session?.staff as
+      | { isActive?: boolean; permissions?: string[]; role?: string }
+      | null
+      | undefined;
     const isFullAdmin =
-      session?.user?.role === "admin" ||
-      session?.staff?.role === "owner" ||
-      session?.staff?.role === "admin";
-    const permissions: string[] = isFullAdmin
-      ? []
-      : ((session?.staff?.permissions as string[] | undefined) ?? []);
+      Boolean(staff?.isActive) &&
+      (staff?.role === "owner" || staff?.role === "admin");
+    const permissions: string[] =
+      isFullAdmin || !staff?.isActive ? [] : (staff.permissions ?? []);
     const allow = (tab: string) => {
       const required = TAB_PERMISSIONS[tab];
       return !required || isFullAdmin || permissions.includes(required);
@@ -249,10 +251,7 @@ export const Route = createFileRoute("/admin")({
       maybe("consignment", () => adminGetConsignmentOverview()),
     ]);
     const staffRole = (session?.staff as { role?: string } | undefined)?.role;
-    const viewerIsFullAdmin =
-      session?.user?.role === "admin" ||
-      staffRole === "owner" ||
-      staffRole === "admin";
+    const viewerIsFullAdmin = staffRole === "owner" || staffRole === "admin";
     return {
       abandonedCarts,
       alterations,

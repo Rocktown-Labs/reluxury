@@ -320,8 +320,19 @@ const fetchMock = vi.fn(stripeFetchMock);
 function sessionContext(id: string, role = "user") {
   return {
     session: {
+      staff:
+        role === "admin"
+          ? {
+              id: "staff-row-staff",
+              isActive: true,
+              permissions: [],
+              role: "admin" as const,
+              title: null,
+            }
+          : null,
       user: {
         email: `${id}@example.invalid`,
+        emailVerified: true,
         id,
         name: id === "staff" ? "QA Staff" : "QA Buyer",
         role,
@@ -1350,7 +1361,7 @@ describe("Stripe-hosted Checkout payment lifecycle", () => {
           },
         },
       ])
-    ).rejects.toThrow("Forbidden: missing orders.manage permission");
+    ).rejects.toThrow("Forbidden");
 
     const paid = await deliverWebhookRaw(
       checkoutEvent("evt_paid_refund", "checkout.session.completed", {

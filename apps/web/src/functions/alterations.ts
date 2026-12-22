@@ -1,7 +1,7 @@
+import { sendAppEmail } from "@reluxury/auth/mail";
 import { createDb, readBusinessContact } from "@reluxury/db";
 import { alterationBookings } from "@reluxury/db/schema";
-import { env } from "@reluxury/env/server";
-import { EMAIL_FROM, sendViaResend, tailoringBookingHtml } from "@reluxury/transactional";
+import { EMAIL_FROM, tailoringBookingHtml } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
 import { eq, desc } from "drizzle-orm";
 import { z } from "zod";
@@ -41,8 +41,7 @@ export const createAlterationBooking = createServerFn({ method: "POST" })
     );
     try {
       const business = await readBusinessContact(db);
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
+      await sendAppEmail({
         from: EMAIL_FROM.tailoring,
         html: tailoringBookingHtml({
           business,
@@ -50,6 +49,7 @@ export const createAlterationBooking = createServerFn({ method: "POST" })
           preferredDate: data.preferredDate,
           serviceType: data.serviceType,
         }),
+        kind: "tailoring.booking_confirmation",
         subject: `Tailoring request received — ${data.serviceType}`,
         to: context.session.user.email,
       });

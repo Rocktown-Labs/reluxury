@@ -52,14 +52,14 @@ export const Route = createFileRoute("/admin/consignment/$itemId")({
   beforeLoad: async () => {
     const session = await getUser();
     const staff = (session as any)?.staff as
-      | { permissions?: string[]; role?: string }
+      | { isActive?: boolean; permissions?: string[]; role?: string }
       | undefined;
     const isFullAdmin =
-      session?.user.role === "admin" ||
-      staff?.role === "owner" ||
-      staff?.role === "admin";
+      Boolean(staff?.isActive) &&
+      (staff?.role === "owner" || staff?.role === "admin");
     const canManageIntake =
-      isFullAdmin || (staff?.permissions ?? []).includes("intake.manage");
+      (isFullAdmin || (staff?.permissions ?? []).includes("intake.manage")) &&
+      Boolean(staff?.isActive);
     if (!session || !canManageIntake) {
       throw redirect({ to: "/" });
     }

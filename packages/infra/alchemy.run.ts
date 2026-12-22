@@ -64,15 +64,23 @@ export const Web = Cloudflare.Website.Vite(
       // so Cloudflare provisions DNS + certificates automatically.
       domain,
       env: {
-        ADMIN_EMAILS: process.env.ADMIN_EMAILS ?? "admin@reluxury.shop",
+        // Configured inbox(es) allowed to request owner verification. No
+        // hardcoded default: an empty value disables owner setup entirely.
+        // Preview stages never receive a real owner inbox, so no preview can
+        // grant owner access.
+        ADMIN_EMAILS: isPreview ? "" : (process.env.ADMIN_EMAILS ?? ""),
         BETTER_AUTH_SECRET: Config.Redacted("BETTER_AUTH_SECRET"),
         BETTER_AUTH_URL: baseUrl,
         CORS_ORIGIN: isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,
         DB: Database,
+        // Cloudflare Email Service binding. Only used when MAIL_MODE is
+        // "cloudflare" (production); preview/local capture mail in D1.
+        EMAIL: Cloudflare.Email.SendEmail("EMAIL"),
         GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
         GOOGLE_CLIENT_SECRET: Config.Redacted("GOOGLE_CLIENT_SECRET").pipe(
           Config.withDefault(Redacted.make(""))
         ),
+        MAIL_MODE: isProd ? "cloudflare" : "capture",
         PRODUCT_IMAGES: ProductImages,
         // Static per-stage fallback: resolving the live r2.dev hostname via
         // Output.fromEffect breaks plan diffing on this beta, and the prod
@@ -85,6 +93,8 @@ export const Web = Cloudflare.Website.Vite(
         RADAR_SECRET_KEY: Config.Redacted("RADAR_SECRET_KEY").pipe(
           Config.withDefault(Redacted.make(""))
         ),
+        // Retained for legacy Resend webhook signature setup; never used for
+        // outbound mail (all outbound mail goes through Cloudflare Email).
         RESEND_API_KEY: Config.Redacted("RESEND_API_KEY").pipe(
           Config.withDefault(Redacted.make(""))
         ),

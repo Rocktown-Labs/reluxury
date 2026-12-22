@@ -1,7 +1,7 @@
 import { createDb } from "@reluxury/db";
 import { orders } from "@reluxury/db/schema";
 import { eq } from "drizzle-orm";
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 
 import {
   adminGetShippoRates,
@@ -10,6 +10,55 @@ import {
   adminMarkReadyForPickup,
 } from "../../functions/admin";
 import { shippo } from "../../lib/shippo";
+
+vi.mock("@tanstack/react-start", () => ({
+  createServerFn: () => ({
+    handler(fn: unknown) {
+      return fn;
+    },
+    inputValidator() {
+      return this;
+    },
+    middleware() {
+      return this;
+    },
+  }),
+}));
+vi.mock("@/middleware/auth", () => ({ authMiddleware: {} }));
+
+const adminContext = {
+  session: {
+    staff: {
+      id: "staff-row-shippo",
+      isActive: true,
+      permissions: [],
+      role: "owner" as const,
+      title: null,
+    },
+    user: { id: "staff", role: "admin" },
+  },
+};
+
+function adminCall(
+  fn: (...args: never[]) => unknown,
+  data: unknown
+): Promise<unknown> {
+  return Reflect.apply(fn, null, [
+    { context: adminContext, data },
+  ]) as Promise<unknown>;
+}
+
+interface ShippoRatesResult {
+  rates: { amount: unknown; objectId: string; provider: unknown }[];
+}
+interface PurchaseResult {
+  success: boolean;
+  transaction: {
+    labelUrl?: string;
+    status: string;
+    trackingNumber?: string;
+  };
+}
 
 describe("Shippo Order Fulfillment Pipeline", () => {
   const db = createDb();
@@ -87,15 +136,13 @@ describe("Shippo Order Fulfillment Pipeline", () => {
 
   it("should calculate shipping rates using dimensions and weight", async () => {
     // Invoke the server function to get rates
-    const response = await adminGetShippoRates({
-      data: {
-        height: 4,
-        length: 8,
-        orderId: testOrderId,
-        weight: 12.5, // 12.5 oz scale weight
-        width: 6,
-      },
-    });
+    const response = (await adminCall(adminGetShippoRates, {
+      height: 4,
+      length: 8,
+      orderId: testOrderId,
+      weight: 12.5, // 12.5 oz scale weight
+      width: 6,
+    })) as ShippoRatesResult;
 
     expect(response.rates).toBeDefined();
     expect(response.rates.length).toBeGreaterThan(0);
@@ -108,25 +155,21 @@ describe("Shippo Order Fulfillment Pipeline", () => {
 
   it("should purchase a shipping label, update order status, and log tracking number", async () => {
     // First fetch rates so we have an object ID
-    const ratesRes = await adminGetShippoRates({
-      data: {
-        height: 6,
-        length: 10,
-        orderId: testOrderId,
-        weight: 16,
-        width: 8,
-      },
-    });
+    const ratesRes = (await adminCall(adminGetShippoRates, {
+      height: 6,
+      length: 10,
+      orderId: testOrderId,
+      weight: 16,
+      width: 8,
+    })) as ShippoRatesResult;
 
     const rateId = ratesRes.rates[0].objectId;
 
     // Purchase label using the rates ID
-    const purchaseRes = await adminPurchaseShippoLabel({
-      data: {
-        orderId: testOrderId,
-        rateObjectId: rateId,
-      },
-    });
+    const purchaseRes = (await adminCall(adminPurchaseShippoLabel, {
+      orderId: testOrderId,
+      rateObjectId: rateId,
+    })) as PurchaseResult;
 
     expect(purchaseRes.success).toBe(true);
     expect(purchaseRes.transaction.status).toBe("SUCCESS");
@@ -150,11 +193,9 @@ describe("Shippo Order Fulfillment Pipeline", () => {
   });
 
   it("should void/refund the label and revert order status to preparing", async () => {
-    const refundRes = await adminRefundShippoLabel({
-      data: {
-        orderId: testOrderId,
-      },
-    });
+    const refundRes = (await adminCall(adminRefundShippoLabel, {
+      orderId: testOrderId,
+    })) as { status?: string; success: boolean };
 
     expect(refundRes.success).toBe(true);
     expect(refundRes.status).toBeDefined();
@@ -175,11 +216,9 @@ describe("Shippo Order Fulfillment Pipeline", () => {
 
   it("should mark pickup order as ready_for_pickup and complete it", async () => {
     // Mark ready for pickup
-    const readyRes = await adminMarkReadyForPickup({
-      data: {
-        orderId: testPickupOrderId,
-      },
-    });
+    const readyRes = (await adminCall(adminMarkReadyForPickup, {
+      orderId: testPickupOrderId,
+    })) as { success: boolean };
 
     expect(readyRes.success).toBe(true);
 

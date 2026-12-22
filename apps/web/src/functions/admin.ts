@@ -1,3 +1,4 @@
+import { sendAppEmail } from "@reluxury/auth/mail";
 import { createDb, readBusinessContact } from "@reluxury/db";
 import {
   products,
@@ -15,11 +16,7 @@ import {
   consignmentItems,
 } from "@reluxury/db/schema";
 import { env } from "@reluxury/env/server";
-import {
-  EMAIL_FROM,
-  sendViaResend,
-  tailoringStatusHtml,
-} from "@reluxury/transactional";
+import { EMAIL_FROM, tailoringStatusHtml } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
 import {
   eq,
@@ -836,8 +833,7 @@ export const adminUpdateAlteration = createServerFn({ method: "POST" })
       if (booking?.user?.email) {
         try {
           const business = await readBusinessContact(db);
-          await sendViaResend({
-            apiKey: env.RESEND_API_KEY ?? "",
+          await sendAppEmail({
             from: EMAIL_FROM.tailoring,
             html: tailoringStatusHtml({
               business,
@@ -845,6 +841,7 @@ export const adminUpdateAlteration = createServerFn({ method: "POST" })
               serviceType: booking.serviceType,
               status: data.status.replaceAll("_", " "),
             }),
+            kind: "tailoring.status_update",
             subject: `Tailoring update — ${booking.serviceType} ${data.status.replaceAll("_", " ")}`,
             to: booking.user.email,
           });

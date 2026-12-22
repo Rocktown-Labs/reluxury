@@ -1,4 +1,5 @@
 /* oxlint-disable complexity */
+import { getConfiguredAdminEmails } from "@reluxury/auth/mail";
 import {
   cartItems,
   consignmentItems,
@@ -10,7 +11,6 @@ import {
   orders,
   products,
 } from "@reluxury/db/schema";
-import { env } from "@reluxury/env/server";
 import {
   orderConfirmationHtml,
   workshopConfirmHtml,
@@ -42,21 +42,8 @@ interface LowStockAlert {
   title: string;
 }
 
-function runtimeEnv(): Record<string, string | undefined> {
-  return env as unknown as Record<string, string | undefined>;
-}
-
-function adminRecipient(): string {
-  const raw = runtimeEnv().ADMIN_EMAILS;
-  if (typeof raw !== "string") {
-    return "admin@reluxury.shop";
-  }
-  return (
-    raw
-      .split(",")
-      .map((part) => part.trim())
-      .find(Boolean) ?? "admin@reluxury.shop"
-  );
+function adminRecipient(): string | null {
+  return getConfiguredAdminEmails()[0] ?? null;
 }
 
 function stripeId(value: unknown): string | null {
@@ -179,10 +166,14 @@ export async function captureNotification(
     html: string;
     kind: string;
     orderId: string;
-    recipient: string;
+    recipient: string | null;
     subject: string;
   }
 ): Promise<void> {
+  if (!input.recipient) {
+    // No admin inbox configured: never fall back to a hardcoded mailbox.
+    return;
+  }
   await db
     .insert(notificationOutbox)
     .values({

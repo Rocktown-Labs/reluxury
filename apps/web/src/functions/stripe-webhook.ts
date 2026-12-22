@@ -3,6 +3,7 @@ import { paymentWebhookEvents } from "@reluxury/db/schema";
 import { eq } from "drizzle-orm";
 
 import { requireDb } from "@/lib/db";
+import { dispatchNotificationOutbox } from "@/lib/notifications";
 import { processStripeEvent } from "@/lib/payments";
 import type { StripeWebhookEvent } from "@/lib/payments";
 import {
@@ -66,6 +67,12 @@ export async function handleStripeWebhook(
         .where(eq(paymentWebhookEvents.id, event.id));
     }
     return new Response("Webhook processing failed", { status: 500 });
+  }
+  try {
+    await dispatchNotificationOutbox(db);
+  } catch (error) {
+    // Delivery is retried on the next event; never fail the payment webhook.
+    console.error("Notification outbox dispatch failed", event.id, error);
   }
   return duplicate
     ? Response.json({ duplicate: true, received: true })

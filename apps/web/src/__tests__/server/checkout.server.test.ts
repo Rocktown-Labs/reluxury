@@ -67,7 +67,18 @@ it("commits once despite email failure, counts quantities, and serializes last-s
       }
     }
     const run = (s: string) => db.prepare(s).run();
-    const admin = { session: { user: { id: "staff", role: "admin" } } };
+    const admin = {
+      session: {
+        staff: {
+          id: "staff-row-staff",
+          isActive: true,
+          permissions: [],
+          role: "admin" as const,
+          title: null,
+        },
+        user: { id: "staff", role: "admin" },
+      },
+    };
     const { id: eventId } = (await Reflect.apply(adminCreateEvent, null, [
       {
         context: admin,

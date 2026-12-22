@@ -58,8 +58,35 @@ export async function sendViaResend(input: ResendSendInput) {
   return { ok: true as const };
 }
 
-export function welcomeHtml(props: { business?: EmailBusinessInfo; name: string }) {
+export function welcomeHtml(props: {
+  business?: EmailBusinessInfo;
+  name: string;
+}) {
   return `<div style="font-family:sans-serif;max-width:560px;margin:0 auto"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><div style="padding:24px"><h1>Welcome, ${props.name}!</h1><p>Thanks for joining — shop pre-loved luxury, book alterations, and grab a seat in our free workshops.</p><p><a href="https://reluxury.shop/shop">Start shopping</a> · <a href="https://reluxury.shop/events">Browse workshops</a></p>${businessFooter(props.business)}</div></div>`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function resetPasswordHtml(props: { url: string }) {
+  const url = escapeHtml(props.url);
+  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><h1 style="font-size:22px">Reset your ReLUXURY password</h1><p>Click the link below to set a new password. It expires in 1 hour.</p><p><a href="${url}">Reset password</a></p><p style="color:#6b6259;font-size:12px">If you did not request this, you can ignore this email.</p></div>`;
+}
+
+export function verifyEmailHtml(props: { url: string }) {
+  const url = escapeHtml(props.url);
+  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><h1 style="font-size:22px">Verify your ReLUXURY email</h1><p>Confirm this inbox to finish setting up your account.</p><p><a href="${url}">Verify email</a></p><p style="color:#6b6259;font-size:12px">This link expires in 24 hours.</p></div>`;
+}
+
+export function ownerSetupHtml(props: { url: string }) {
+  const url = escapeHtml(props.url);
+  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><h1 style="font-size:22px">Verify ReLUXURY owner access</h1><p>Use this one-time link while signed in to activate owner access for this inbox. It expires in 30 minutes.</p><p><a href="${url}">Verify owner access</a></p><p style="color:#6b6259;font-size:12px">If you did not request owner access, you can ignore this email.</p></div>`;
 }
 
 export function staffInvitationHtml(props: {
