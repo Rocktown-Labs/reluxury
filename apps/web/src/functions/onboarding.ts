@@ -28,6 +28,8 @@ import {
   requireOnboardingAccess,
 } from "@/lib/onboarding";
 import type { OnboardingProgress, OnboardingStepId } from "@/lib/onboarding";
+import { onboardingClips } from "@/lib/onboarding-clips";
+import type { OnboardingClip } from "@/lib/onboarding-clips";
 import {
   getStripeMode,
   getStripeWebhookSecret,
@@ -134,7 +136,7 @@ interface OwnerProgress {
 
 export interface Onboarding {
   snapshot: Awaited<ReturnType<typeof readStoreSnapshot>>;
-  clips: OnboardingStepId[];
+  clips: OnboardingClip[];
   ownStaffId: string;
   owners: OwnerProgress[];
 }
@@ -160,19 +162,15 @@ export const getOnboarding = createServerFn({ method: "GET" })
         activeOwners.map((owner) => owner.id)
       ),
       readStoreSnapshot(db),
-      Promise.all(
-        onboardingStepId.options.map(
-          async (step): Promise<OnboardingStepId | null> => {
-            const clip = await env.ONBOARDING_MEDIA?.head(`${step}.mp4`).catch(
-              () => null
-            );
-            return clip ? step : null;
-          }
-        )
-      ),
+      env.ONBOARDING_MEDIA?.list().catch(() => null),
     ]);
+    const availableKeys = new Set(
+      clips?.objects.map((object: { key: string }) => object.key)
+    );
     return {
-      clips: clips.filter((step) => step !== null),
+      clips: onboardingClips.filter((item) =>
+        availableKeys.has(`${item.key}.mp4`)
+      ),
       ownStaffId: context.session?.staff?.id ?? "",
       owners: activeOwners.map((owner) => ({
         email: owner.user.email,

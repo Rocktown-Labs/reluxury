@@ -640,7 +640,6 @@ function AdminDashboard() {
       >
         <div className="space-y-8">
           <div className="hidden lg:flex items-center gap-2 pb-4 border-b border-gold/10">
-            <Sparkles className="h-5 w-5 text-gold shrink-0" />
             <span className="font-display text-xl font-semibold tracking-[0.15em] text-gold">
               ReLUXURY
             </span>

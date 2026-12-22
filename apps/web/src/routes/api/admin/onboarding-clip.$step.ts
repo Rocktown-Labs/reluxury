@@ -1,7 +1,7 @@
 import { env } from "@reluxury/env/server";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { onboardingStepId } from "@/lib/onboarding";
+import { onboardingClips } from "@/lib/onboarding-clips";
 import { isFullAccess } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
@@ -14,12 +14,14 @@ export const Route = createFileRoute("/api/admin/onboarding-clip/$step")({
         if (!isFullAccess(context.session)) {
           return new Response(null, { headers: privateHeaders, status: 404 });
         }
-        const step = onboardingStepId.safeParse(params.step);
+        const item = onboardingClips.find(
+          (entry) => entry.id === params.step || entry.key === params.step
+        );
         const captions =
           new URL(request.url).searchParams.get("captions") === "1";
         const extension = captions ? "vtt" : "mp4";
-        const clip = step.success
-          ? await env.ONBOARDING_MEDIA?.get(`${step.data}.${extension}`)
+        const clip = item
+          ? await env.ONBOARDING_MEDIA?.get(`${item.key}.${extension}`)
           : null;
         if (!clip) {
           return new Response(null, { headers: privateHeaders, status: 404 });

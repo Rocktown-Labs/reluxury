@@ -6,7 +6,7 @@ Active owners see the launch checklist on the admin dashboard and save their own
 
 The stage's private `reluxury-onboarding-media-<stage>` R2 bucket is bound as `ONBOARDING_MEDIA`. Authorized dashboard users can stream clips through the app. The files are optional and are omitted from the checklist until present. Keep them out of the public product image bucket.
 
-Upload approved, fixture-only clips to these object keys during authorized stage provisioning. Captions use the same name with a `.vtt` extension.
+Upload approved, fixture-only clips to the object keys in `apps/web/src/lib/onboarding-clips.ts` during authorized stage provisioning. Each key takes a `.mp4` extension. Six keys retain the initial stage mapping below. The other keys match the Video Marketing source IDs. Captions, when supplied, use the same key with a `.vtt` extension. Stripe Connect recordings show blocked or reversed payouts. They do not verify checkout or payout readiness.
 
 | R2 object         | Video Marketing source               |
 | ----------------- | ------------------------------------ |

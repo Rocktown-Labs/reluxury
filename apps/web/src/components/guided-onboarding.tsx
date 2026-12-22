@@ -6,6 +6,7 @@ import { getOnboarding, saveOnboardingStep } from "@/functions/onboarding";
 import type { Onboarding } from "@/functions/onboarding";
 import { onboardingStepId, onboardingSteps } from "@/lib/onboarding";
 import type { OnboardingProgress, OnboardingStepId } from "@/lib/onboarding";
+import type { OnboardingClip } from "@/lib/onboarding-clips";
 
 function describeStore(snapshot: Onboarding["snapshot"]) {
   const { contact, consignment, product, workshop } = snapshot;
@@ -105,7 +106,7 @@ function StepCard({
   details,
   progress,
   blocked,
-  clip,
+  clips,
   onNavigate,
   onSave,
 }: {
@@ -113,12 +114,14 @@ function StepCard({
   details: string[];
   progress: OnboardingProgress;
   blocked: string | null;
-  clip: boolean;
+  clips: OnboardingClip[];
   onNavigate: (tab: string) => void;
   onSave: (patch: OnboardingProgress) => void;
 }) {
   const config = onboardingSteps[step];
   const [note, setNote] = useState(progress.note ?? "");
+  const [selectedClip, setSelectedClip] = useState("");
+  const clip = clips.find((item) => item.id === selectedClip) ?? clips[0];
   return (
     <details className="rounded-xl border border-gold/15 bg-card p-4 sm:p-5">
       <summary className="cursor-pointer font-medium">
@@ -139,22 +142,45 @@ function StepCard({
           ))}
         </ul>
         {blocked && <p className="rounded-md bg-gold/10 p-3">{blocked}</p>}
-        {clip && (
-          <video
-            aria-label={`Training clip for ${config.title}`}
-            className="w-full max-w-xl rounded-md"
-            controls
-            preload="none"
-            src={`/api/admin/onboarding-clip/${step}`}
-          >
-            <track
-              kind="captions"
-              src={`/api/admin/onboarding-clip/${step}?captions=1`}
-              srcLang="en"
-              label="English"
-            />
-          </video>
+        {clip ? (
+          <div className="space-y-2">
+            <label className="block max-w-xl">
+              Training clip
+              <select
+                className="block w-full rounded-md border border-input bg-background p-2"
+                value={clip.id}
+                onChange={(event) => setSelectedClip(event.target.value)}
+              >
+                {clips.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-muted-foreground">
+              Silent demo with example data.
+            </p>
+            <video
+              aria-label={clip.title}
+              className="w-full max-w-xl rounded-md"
+              controls
+              key={clip.id}
+              preload="none"
+              src={`/api/admin/onboarding-clip/${clip.id}`}
+            >
+              <track
+                kind="captions"
+                src={`/api/admin/onboarding-clip/${clip.id}?captions=1`}
+                srcLang="en"
+                label="English"
+              />
+            </video>
+          </div>
+        ) : (
+          <p className="text-muted-foreground">Training clip pending.</p>
         )}
+
         <div className="flex flex-wrap gap-2">
           {config.tabs.map((tab) => (
             <Button
@@ -346,7 +372,7 @@ function OwnerChecklist({
             key={step}
             step={step}
             blocked={blockerFor(step, initial.snapshot)}
-            clip={initial.clips.includes(step)}
+            clips={initial.clips.filter((item) => item.step === step)}
             details={details[step]}
             onNavigate={onNavigate}
             progress={{ ...owner.steps[step], ...changes[step] }}

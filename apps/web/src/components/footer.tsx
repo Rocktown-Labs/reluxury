@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Crown, MapPin, Phone, Clock, Instagram } from "lucide-react";
+import { MapPin, Phone, Clock, Instagram } from "lucide-react";
 
 import { footerContactQueryOptions } from "@/lib/queries";
 
@@ -19,7 +19,6 @@ export default function Footer() {
           {/* Brand */}
           <div className="space-y-4">
             <div className="flex items-center gap-2">
-              <Crown className="h-5 w-5 text-gold" />
               <span className="font-display text-xl font-semibold tracking-[0.15em] text-gold">
                 ReLUXURY
               </span>
