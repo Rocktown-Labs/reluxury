@@ -323,9 +323,11 @@ function AdminOrderDetailComponent() {
     }
 
     updateStatusMutation.mutate({
-      adminNotes: notes,
-      id: order.id,
-      status,
+      data: {
+        adminNotes: notes,
+        id: order.id,
+        status,
+      },
     });
   };
 
@@ -716,7 +718,7 @@ function AdminOrderDetailComponent() {
                         className="w-full bg-gold hover:bg-gold-dark text-primary-foreground font-medium"
                         onClick={() =>
                           markReadyForPickupMutation.mutate({
-                            orderId: order.id,
+                            data: { orderId: order.id },
                           })
                         }
                         disabled={markReadyForPickupMutation.isPending}
@@ -846,11 +848,13 @@ function AdminOrderDetailComponent() {
                         className="w-full border-gold/30 text-gold hover:bg-gold/10 text-xs h-9"
                         onClick={() =>
                           getRatesMutation.mutate({
-                            height: Number.parseFloat(height),
-                            length: Number.parseFloat(length),
-                            orderId: order.id,
-                            weight: Number.parseFloat(weight),
-                            width: Number.parseFloat(width),
+                            data: {
+                              height: Number.parseFloat(height),
+                              length: Number.parseFloat(length),
+                              orderId: order.id,
+                              weight: Number.parseFloat(weight),
+                              width: Number.parseFloat(width),
+                            },
                           })
                         }
                         disabled={getRatesMutation.isPending}
@@ -908,8 +912,10 @@ function AdminOrderDetailComponent() {
                             className="w-full bg-gold hover:bg-gold-dark text-primary-foreground font-medium text-xs mt-2"
                             onClick={() =>
                               purchaseLabelMutation.mutate({
-                                orderId: order.id,
-                                rateObjectId: selectedRateId,
+                                data: {
+                                  orderId: order.id,
+                                  rateObjectId: selectedRateId,
+                                },
                               })
                             }
                             disabled={
@@ -989,7 +995,9 @@ function AdminOrderDetailComponent() {
                       variant="outline"
                       className="border-red-500/20 text-red-500 hover:bg-red-500/10 text-xs"
                       onClick={() =>
-                        refundLabelMutation.mutate({ orderId: order.id })
+                        refundLabelMutation.mutate({
+                          data: { orderId: order.id },
+                        })
                       }
                       disabled={refundLabelMutation.isPending}
                     >
@@ -1047,9 +1055,11 @@ function AdminOrderDetailComponent() {
                 className="w-full border-gold/20 text-gold hover:bg-gold/10 text-xs"
                 onClick={() =>
                   updateStatusMutation.mutate({
-                    adminNotes,
-                    id: order.id,
-                    status: order.status,
+                    data: {
+                      adminNotes,
+                      id: order.id,
+                      status: order.status,
+                    },
                   })
                 }
                 disabled={updateStatusMutation.isPending}

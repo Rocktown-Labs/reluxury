@@ -4358,11 +4358,13 @@ function SettingsAdmin({
       return;
     }
     updateMutation.mutate({
-      address,
-      businessName: businessName || undefined,
-      email: email || undefined,
-      hours,
-      phone,
+      data: {
+        address,
+        businessName: businessName || undefined,
+        email: email || undefined,
+        hours,
+        phone,
+      },
     });
   };
 
