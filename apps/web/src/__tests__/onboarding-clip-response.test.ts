@@ -70,4 +70,55 @@ describe("clipResponse", () => {
     });
     expect(mp4.headers.get("Content-Type")).toBe("video/mp4");
   });
+
+  it("clamps a suffix longer than the object to the whole object", () => {
+    const res = clipResponse({
+      captions: false,
+      clip: clip({ suffix: 5000 }),
+      rangeRequested: true,
+    });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Range")).toBe("bytes 0-999/1000");
+    expect(res.headers.get("Content-Length")).toBe("1000");
+  });
+
+  it("clamps a length that runs past the end of the object", () => {
+    const res = clipResponse({
+      captions: false,
+      clip: clip({ length: 5000, offset: 900 }),
+      rangeRequested: true,
+    });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("Content-Range")).toBe("bytes 900-999/1000");
+    expect(res.headers.get("Content-Length")).toBe("100");
+  });
+
+  it("answers 416 for an offset past the end", () => {
+    const res = clipResponse({
+      captions: false,
+      clip: clip({ offset: 1000 }),
+      rangeRequested: true,
+    });
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe("bytes */1000");
+  });
+
+  it("answers 416 for a zero-length suffix", () => {
+    const res = clipResponse({
+      captions: false,
+      clip: clip({ suffix: 0 }),
+      rangeRequested: true,
+    });
+    expect(res.status).toBe(416);
+  });
+
+  it("answers 416 for a range on an empty object", () => {
+    const res = clipResponse({
+      captions: false,
+      clip: { body: null, range: { suffix: 5 }, size: 0 },
+      rangeRequested: true,
+    });
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe("bytes */0");
+  });
 });

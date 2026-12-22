@@ -31,6 +31,14 @@ export function clipResponse(options: {
       "suffix" in range
         ? Math.min(range.suffix, clip.size)
         : Math.min(range.length ?? clip.size - offset, clip.size - offset);
+    // A range that covers no bytes (past the end, a zero suffix, or an empty
+    // object) is unsatisfiable: answer 416 with the object size (RFC 9110).
+    if (length <= 0) {
+      return new Response(null, {
+        headers: { ...headers, "Content-Range": `bytes */${clip.size}` },
+        status: 416,
+      });
+    }
     return new Response(clip.body, {
       headers: {
         ...headers,
