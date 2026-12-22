@@ -744,8 +744,10 @@ function AdminConsignmentItemDetail() {
                 <div className="space-y-3">
                   <p className="text-xs text-muted-foreground">
                     Create an offline listing draft from this item, or link an
-                    existing unlinked product. Sales stay blocked until terms
-                    are agreed and the item is published.
+                    existing unlinked product.{" "}
+                    {item.ownershipMode === "consignment"
+                      ? "Sales stay blocked until terms are agreed and the item is published."
+                      : "The item stays offline until it is published."}
                   </p>
                   <div className="space-y-1">
                     <Label>Catalog department</Label>
