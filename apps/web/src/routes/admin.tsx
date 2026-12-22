@@ -1,4 +1,3 @@
-/* oxlint-disable no-use-before-define, func-style, typescript/no-explicit-any, complexity */
 import { Badge } from "@reluxury/ui/components/badge";
 import { Button } from "@reluxury/ui/components/button";
 import {
@@ -53,15 +52,17 @@ import {
   Search,
   Tag,
   Truck,
+  HandCoins,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
 
+import ConsignmentManagement from "@/components/admin/consignment-management";
 import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
 import StaffManagement from "@/components/admin/staff-management";
-import RequiredMark from "@/components/required-mark";
 import CalendarAdmin from "@/components/calendar-admin";
+import RequiredMark from "@/components/required-mark";
 import {
   adminGetStats,
   adminGetProducts,
@@ -102,6 +103,7 @@ import {
   adminClearShippoApiKey,
   adminSetBusinessSetupDone,
 } from "@/functions/admin";
+import { adminGetConsignmentOverview } from "@/functions/consignment";
 import { getUser } from "@/functions/get-user";
 import { adminGetIntakes } from "@/functions/intake";
 import {
@@ -125,12 +127,15 @@ import {
   adminStaffListQueryOptions,
   adminStaffMeQueryOptions,
   adminAuditLogQueryOptions,
+  adminConsignmentOverviewQueryOptions,
   adminIntakesQueryOptions,
   adminShiftsQueryOptions,
   footerContactQueryOptions,
   categoriesQueryOptions,
 } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
+/* oxlint-disable no-use-before-define, func-style, typescript/no-explicit-any, complexity */
+import { reservedSeats } from "@/lib/workshops";
 
 const LIVE_ADMIN_QUERY_OPTIONS = {
   refetchInterval: 30_000,
@@ -157,6 +162,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   alterations: "alterations.manage",
   calendar: "workshops.manage",
   categories: "products.manage",
+  consignment: "intake.manage",
   customers: "customers.view",
   dashboard: null,
   events: "workshops.manage",
@@ -173,7 +179,7 @@ export const Route = createFileRoute("/admin")({
   beforeLoad: async () => {
     const session = await getUser();
     const staff = (session as any)?.staff;
-    if (!session || (session.user.role !== "admin" && !staff)) {
+    if (!session || !staff?.isActive) {
       throw redirect({ to: "/" });
     }
     return { session };
@@ -181,13 +187,15 @@ export const Route = createFileRoute("/admin")({
   component: AdminComponent,
   loader: async ({ context }) => {
     const session = (context as { session?: any })?.session;
+    const staff = session?.staff as
+      | { isActive?: boolean; permissions?: string[]; role?: string }
+      | null
+      | undefined;
     const isFullAdmin =
-      session?.user?.role === "admin" ||
-      session?.staff?.role === "owner" ||
-      session?.staff?.role === "admin";
-    const permissions: string[] = isFullAdmin
-      ? []
-      : ((session?.staff?.permissions as string[] | undefined) ?? []);
+      Boolean(staff?.isActive) &&
+      (staff?.role === "owner" || staff?.role === "admin");
+    const permissions: string[] =
+      isFullAdmin || !staff?.isActive ? [] : (staff.permissions ?? []);
     const allow = (tab: string) => {
       const required = TAB_PERMISSIONS[tab];
       return !required || isFullAdmin || permissions.includes(required);
@@ -221,6 +229,7 @@ export const Route = createFileRoute("/admin")({
       auditLog,
       intakes,
       shifts,
+      consignmentOverview,
     ] = await Promise.all([
       maybe("dashboard", () => adminGetStats()),
       maybe("products", () => adminGetProducts()),
@@ -239,17 +248,16 @@ export const Route = createFileRoute("/admin")({
         : Promise.resolve(null),
       maybe("intake", () => adminGetIntakes()),
       maybe("schedule", () => adminGetShifts()),
+      maybe("consignment", () => adminGetConsignmentOverview()),
     ]);
     const staffRole = (session?.staff as { role?: string } | undefined)?.role;
-    const viewerIsFullAdmin =
-      session?.user?.role === "admin" ||
-      staffRole === "owner" ||
-      staffRole === "admin";
+    const viewerIsFullAdmin = staffRole === "owner" || staffRole === "admin";
     return {
       abandonedCarts,
       alterations,
       auditLog,
       categories,
+      consignmentOverview,
       contact,
       customers,
       events,
@@ -274,6 +282,15 @@ export const Route = createFileRoute("/admin")({
       },
     };
   },
+  validateSearch: (search: Record<string, unknown>): { tab?: string } => {
+    if (
+      typeof search.tab === "string" &&
+      Object.hasOwn(TAB_PERMISSIONS, search.tab)
+    ) {
+      return { tab: search.tab };
+    }
+    return {};
+  },
 });
 
 function AdminComponent() {
@@ -291,7 +308,13 @@ function AdminComponent() {
 function AdminDashboard() {
   const loaderData = Route.useLoaderData();
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState("dashboard");
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const [activeTab, setActiveTab] = useState(
+    search.tab && Object.hasOwn(TAB_PERMISSIONS, search.tab)
+      ? search.tab
+      : "dashboard"
+  );
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const previousOrderCount = useRef<number | null>(null);
@@ -423,8 +446,21 @@ function AdminDashboard() {
     return !required || isFullAdmin || myPermissions.includes(required);
   };
 
+  const selectTab = (value: string) => {
+    setActiveTab(value);
+    setIsMobileMenuOpen(false);
+    void navigate({ replace: true, search: { tab: value } });
+  };
+
+  useEffect(() => {
+    if (!canSeeTab(activeTab)) {
+      setActiveTab("dashboard");
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, isFullAdmin, staffMe]);
+
   const didAutoNavigate = useRef(false);
-  const {viewer} = loaderData;
+  const { viewer } = loaderData;
   useEffect(() => {
     if (didAutoNavigate.current || viewer.isFullAdmin) {
       return;
@@ -450,6 +486,15 @@ function AdminDashboard() {
     initialData: loaderData.intakes,
     ...LIVE_ADMIN_QUERY_OPTIONS,
   });
+
+  const { data: consignmentOverview, isLoading: consignmentLoading } = useQuery(
+    {
+      ...adminConsignmentOverviewQueryOptions(),
+      enabled: canSeeTab("consignment"),
+      initialData: loaderData.consignmentOverview,
+      ...LIVE_ADMIN_QUERY_OPTIONS,
+    }
+  );
 
   const { data: shifts, isLoading: shiftsLoading } = useQuery({
     ...adminShiftsQueryOptions(),
@@ -525,6 +570,11 @@ function AdminDashboard() {
       label: "Intake",
       value: "intake",
     },
+    {
+      icon: HandCoins,
+      label: "Consignment",
+      value: "consignment",
+    },
     { icon: ShoppingCart, label: "Carts", value: "abandoned-carts" },
     { icon: Users, label: "Customers", value: "customers" },
     { icon: Megaphone, label: "Promotions", value: "promotions" },
@@ -596,10 +646,7 @@ function AdminDashboard() {
               return (
                 <button
                   key={tab.value}
-                  onClick={() => {
-                    setActiveTab(tab.value);
-                    setIsMobileMenuOpen(false);
-                  }}
+                  onClick={() => selectTab(tab.value)}
                   className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg text-sm transition-all duration-150 ${
                     isActive
                       ? "bg-gold text-primary-foreground font-medium shadow-md shadow-gold/10"
@@ -684,13 +731,18 @@ function AdminDashboard() {
             abandonedCartsLoading={abandonedCartsLoading}
             shippoSettings={shippoSettings}
             shippoSettingsLoading={shippoSettingsLoading}
-            onNavigateTab={setActiveTab}
+            onNavigateTab={selectTab}
             staffList={staffList}
             staffLoading={staffLoading}
             auditLog={auditLog}
             canViewAudit={isFullAdmin || myPermissions.includes("audit.view")}
             intakes={intakes}
             intakesLoading={intakesLoading}
+            consignmentOverview={consignmentOverview}
+            consignmentLoading={consignmentLoading}
+            canManageConsignmentSettings={
+              isFullAdmin || myPermissions.includes("settings.manage")
+            }
             lowStockThreshold={lowStockThreshold}
             shifts={shifts}
             shiftsLoading={shiftsLoading}
@@ -732,6 +784,9 @@ function AdminTabContent({
   canViewAudit,
   intakes,
   intakesLoading,
+  consignmentOverview,
+  consignmentLoading,
+  canManageConsignmentSettings,
   lowStockThreshold,
   shifts,
   shiftsLoading,
@@ -766,6 +821,9 @@ function AdminTabContent({
   canViewAudit: boolean;
   intakes: any;
   intakesLoading: boolean;
+  consignmentOverview: any;
+  consignmentLoading: boolean;
+  canManageConsignmentSettings: boolean;
   lowStockThreshold: number;
   shifts: any;
   shiftsLoading: boolean;
@@ -900,6 +958,17 @@ function AdminTabContent({
         <IntakeManagement intakes={intakes ?? []} />
       );
     }
+    case "consignment": {
+      return consignmentLoading && !consignmentOverview ? (
+        <div className="flex justify-center items-center py-12">
+          <Loader2 className="h-8 w-8 text-gold animate-spin" />
+        </div>
+      ) : (
+        <ConsignmentManagement
+          canManageSettings={canManageConsignmentSettings}
+        />
+      );
+    }
     default: {
       return null;
     }
@@ -989,7 +1058,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2">
-          <Label>Phone <RequiredMark /></Label>
+          <Label>
+            Phone <RequiredMark />
+          </Label>
           <Input
             value={formData.phone}
             inputMode="tel"
@@ -1005,7 +1076,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2">
-          <Label>Address <RequiredMark /></Label>
+          <Label>
+            Address <RequiredMark />
+          </Label>
           <Textarea
             value={formData.address}
             onChange={(e) =>
@@ -1016,7 +1089,9 @@ function BusinessSetupPrompt({ contact }: { contact: any }) {
           />
         </div>
         <div className="space-y-2 sm:col-span-2">
-          <Label>Hours <RequiredMark /></Label>
+          <Label>
+            Hours <RequiredMark />
+          </Label>
           <Textarea
             value={formData.hours}
             onChange={(e) =>
@@ -1100,9 +1175,7 @@ function DashboardStats({
     .slice(0, 5);
   const lowStockProducts = (products ?? [])
     .filter((product: any) => (product.quantity ?? 0) <= lowStockThreshold)
-    .toSorted(
-      (a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0)
-    );
+    .toSorted((a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0));
   const lowStockCount = lowStockProducts.length;
   const topLowStock = lowStockProducts.slice(0, 5);
 
@@ -1247,7 +1320,7 @@ function DashboardStats({
           ) : (
             <ul className="space-y-3">
               {upcomingWorkshops.map((event: any) => {
-                const registered = event.registrations?.length ?? 0;
+                const registered = reservedSeats(event.registrations);
                 return (
                   <li key={event.id}>
                     <Link
@@ -1970,7 +2043,9 @@ function ProductsAdmin({
           <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-2">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Title <RequiredMark /></Label>
+                <Label>
+                  Title <RequiredMark />
+                </Label>
                 <Input
                   value={formData.title}
                   onChange={(e) =>
@@ -1988,7 +2063,9 @@ function ProductsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Slug <RequiredMark /></Label>
+                <Label>
+                  Slug <RequiredMark />
+                </Label>
                 <Input
                   value={formData.slug}
                   onChange={(e) =>
@@ -2014,7 +2091,9 @@ function ProductsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Price <RequiredMark /></Label>
+                <Label>
+                  Price <RequiredMark />
+                </Label>
                 <Input
                   type="number"
                   step="0.01"
@@ -2041,7 +2120,9 @@ function ProductsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label>Category <RequiredMark /></Label>
+                <Label>
+                  Category <RequiredMark />
+                </Label>
                 <select
                   value={formData.categoryId}
                   onChange={(e) =>
@@ -2556,7 +2637,9 @@ function CategoriesAdmin({ categories }: { categories: any[] }) {
             className="space-y-4 mt-2"
           >
             <div className="space-y-2">
-              <Label htmlFor="cat-name">Category Name <RequiredMark /></Label>
+              <Label htmlFor="cat-name">
+                Category Name <RequiredMark />
+              </Label>
               <Input
                 id="cat-name"
                 value={name}
@@ -2987,7 +3070,7 @@ function EventsAdmin({
                     : ""}
                 </TableCell>
                 <TableCell className="text-sm text-center font-mono">
-                  {event.registrations?.length ?? 0} students
+                  {reservedSeats(event.registrations)} students
                 </TableCell>
                 <TableCell className="text-sm text-center">
                   {event.instructor || "—"}
@@ -3031,7 +3114,9 @@ function EventsAdmin({
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Title <RequiredMark /></Label>
+                <Label>
+                  Title <RequiredMark />
+                </Label>
                 <Input
                   value={formData.title}
                   onChange={(e) =>
@@ -3047,7 +3132,9 @@ function EventsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Slug <RequiredMark /></Label>
+                <Label>
+                  Slug <RequiredMark />
+                </Label>
                 <Input
                   value={formData.slug}
                   onChange={(e) =>
@@ -3072,7 +3159,9 @@ function EventsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Start Date & Time <RequiredMark /></Label>
+                <Label>
+                  Start Date & Time <RequiredMark />
+                </Label>
                 <Input
                   type="datetime-local"
                   value={formData.startDate}
@@ -3097,7 +3186,9 @@ function EventsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2">
-                <Label>Price ($) <RequiredMark /></Label>
+                <Label>
+                  Price ($) <RequiredMark />
+                </Label>
                 <Input
                   type="number"
                   value={formData.price}
@@ -3405,7 +3496,9 @@ function AlterationsAdmin({
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Select Customer <RequiredMark /></Label>
+              <Label>
+                Select Customer <RequiredMark />
+              </Label>
               <select
                 value={manualData.userId}
                 onChange={(e) =>
@@ -3424,7 +3517,9 @@ function AlterationsAdmin({
 
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label>Service Type <RequiredMark /></Label>
+                <Label>
+                  Service Type <RequiredMark />
+                </Label>
                 <Input
                   value={manualData.serviceType}
                   placeholder="e.g. Jeans Hemming, Suit Alterations"
@@ -3438,7 +3533,9 @@ function AlterationsAdmin({
                 />
               </div>
               <div className="space-y-2">
-                <Label>Garment/Item Description <RequiredMark /></Label>
+                <Label>
+                  Garment/Item Description <RequiredMark />
+                </Label>
                 <Input
                   value={manualData.itemDescription}
                   placeholder="e.g. Levi's 501 Blue, Armani Charcoal Jacket"
@@ -3455,7 +3552,9 @@ function AlterationsAdmin({
 
             <div className="grid grid-cols-3 gap-4">
               <div className="space-y-2 col-span-2">
-                <Label>Appointment Date <RequiredMark /></Label>
+                <Label>
+                  Appointment Date <RequiredMark />
+                </Label>
                 <Input
                   type="datetime-local"
                   value={manualData.preferredDate}
@@ -4097,7 +4196,9 @@ function PromotionsAdmin({
 
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>Banner Title <RequiredMark /></Label>
+              <Label>
+                Banner Title <RequiredMark />
+              </Label>
               <Input
                 value={formData.title}
                 placeholder="e.g. Summer Collection Arrivals!"
@@ -4257,11 +4358,13 @@ function SettingsAdmin({
       return;
     }
     updateMutation.mutate({
-      address,
-      businessName: businessName || undefined,
-      email: email || undefined,
-      hours,
-      phone,
+      data: {
+        address,
+        businessName: businessName || undefined,
+        email: email || undefined,
+        hours,
+        phone,
+      },
     });
   };
 

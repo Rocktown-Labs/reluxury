@@ -7,24 +7,30 @@ import {
   RadioGroupItem,
 } from "@reluxury/ui/components/radio-group";
 import { Separator } from "@reluxury/ui/components/separator";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, MapPin, Truck, CreditCard } from "lucide-react";
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import { getCart } from "@/functions/cart";
-import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
-import { getProductsByIds } from "@/functions/store";
-import { authClient } from "@/lib/auth-client";
-import { getGuestCart, clearGuestCart } from "@/lib/guest-cart";
-import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
-import { queryClient } from "@/lib/query-client";
 import AddressAutocomplete from "@/components/address-autocomplete";
 import RequiredMark from "@/components/required-mark";
 import { validateConsignmentAddress } from "@/functions/address";
+import { getCart } from "@/functions/cart";
+import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
+import { cancelCheckout, syncCheckoutSession } from "@/functions/payments";
+import { getProductsByIds } from "@/functions/store";
+import { authClient } from "@/lib/auth-client";
+import { parseCheckoutSearch } from "@/lib/checkout-search";
+import {
+  clearGuestCart,
+  getGuestCart,
+  removeFromGuestCart,
+} from "@/lib/guest-cart";
+import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
 import { footerContactQueryOptions } from "@/lib/queries";
+import { queryClient } from "@/lib/query-client";
 import type { ShippoRate } from "@/lib/shippo";
 
 export const Route = createFileRoute("/checkout")({
@@ -33,6 +39,7 @@ export const Route = createFileRoute("/checkout")({
     const cartItems = await getCart();
     return { cartItems };
   },
+  validateSearch: (search) => parseCheckoutSearch(search),
 });
 
 interface CheckoutItem {
@@ -49,6 +56,7 @@ interface CheckoutItem {
 
 function CheckoutComponent() {
   const { cartItems: serverCartItems } = Route.useLoaderData();
+  const search = Route.useSearch();
   const { data: session } = authClient.useSession();
   const { data: contact } = useQuery(footerContactQueryOptions());
   const pickupAddress = (
@@ -59,9 +67,20 @@ function CheckoutComponent() {
   const [deliveryMethod, setDeliveryMethod] = useState<"pickup" | "shipping">(
     "pickup"
   );
+  const [checkoutKey, setCheckoutKey] = useState(() => crypto.randomUUID());
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
+  const [returnStatus, setReturnStatus] = useState<{
+    message: string;
+    tone: "cancelled" | "pending";
+  } | null>(null);
+  const [isResolvingReturn, setIsResolvingReturn] = useState(
+    Boolean(search.success && search.session_id) ||
+      Boolean(search.canceled && search.orderId)
+  );
+  const handledReturnRef = useRef(false);
   const [shippingRates, setShippingRates] = useState<ShippoRate[]>([]);
   const [selectedRateId, setSelectedRateId] = useState("");
   const [isLoadingRates, setIsLoadingRates] = useState(false);
@@ -78,10 +97,12 @@ function CheckoutComponent() {
 
   const [guestItems, setGuestItems] = useState<CheckoutItem[]>([]);
   const [isLoadingGuest, setIsLoadingGuest] = useState(true);
+  const [unavailableGuestCount, setUnavailableGuestCount] = useState(0);
 
   useEffect(() => {
     if (session) {
       setGuestItems([]);
+      setUnavailableGuestCount(0);
       setIsLoadingGuest(false);
       return;
     }
@@ -98,9 +119,11 @@ function CheckoutComponent() {
       try {
         const products = await getProductsByIds({ data: ids });
         const merged: CheckoutItem[] = [];
+        const unavailable: typeof raw = [];
         for (const item of raw) {
           const product = products.find((p) => p.id === item.productId);
           if (!product) {
+            unavailable.push(item);
             continue;
           }
           merged.push({
@@ -115,6 +138,10 @@ function CheckoutComponent() {
             quantity: item.quantity,
           });
         }
+        for (const item of unavailable) {
+          removeFromGuestCart(item.productId, item.size ?? null);
+        }
+        setUnavailableGuestCount(unavailable.length);
         setGuestItems(merged);
       } catch {
         toast.error("Failed to load cart");
@@ -124,7 +151,123 @@ function CheckoutComponent() {
     })();
   }, [session]);
 
+  useEffect(() => {
+    if (handledReturnRef.current) {
+      return;
+    }
+    const clearReturnParams = async () => {
+      try {
+        await router.navigate({ replace: true, search: {}, to: "/checkout" });
+      } catch {
+        // The URL cleanup is best-effort; the payment state is already resolved.
+      }
+    };
+    const finishPaid = async (orderNum: string) => {
+      setOrderNumber(orderNum);
+      setOrderComplete(true);
+      clearGuestCart();
+      setGuestItems([]);
+      await queryClient.invalidateQueries({ queryKey: ["cart"] });
+      await queryClient.invalidateQueries({ queryKey: ["cart-count"] });
+      await router.invalidate({ sync: true });
+    };
+
+    if (search.success && search.session_id) {
+      handledReturnRef.current = true;
+      const sessionId = search.session_id;
+      const { orderId } = search;
+      (async () => {
+        try {
+          const status = await syncCheckoutSession({
+            data: { orderId, sessionId },
+          });
+          if (
+            status &&
+            (status.paymentStatus === "paid" ||
+              status.paymentStatus === "partially_refunded" ||
+              status.paymentStatus === "refunded")
+          ) {
+            await finishPaid(status.orderNumber);
+            return;
+          }
+          setReturnStatus({
+            message:
+              "Payment is still processing with Stripe. Your reservation is held while we wait for confirmation — check your dashboard for updates.",
+            tone: "pending",
+          });
+        } catch {
+          setReturnStatus({
+            message:
+              "We could not verify your payment yet. If you completed payment, your order will update once Stripe confirms it.",
+            tone: "pending",
+          });
+        } finally {
+          await clearReturnParams();
+          setIsResolvingReturn(false);
+        }
+      })();
+      return;
+    }
+
+    if (search.canceled && search.orderId) {
+      handledReturnRef.current = true;
+      const { orderId } = search;
+      (async () => {
+        try {
+          const status = await cancelCheckout({ data: { orderId } });
+          if (
+            status &&
+            (status.paymentStatus === "paid" ||
+              status.paymentStatus === "partially_refunded" ||
+              status.paymentStatus === "refunded")
+          ) {
+            await finishPaid(status.orderNumber);
+            return;
+          }
+          setCheckoutKey(crypto.randomUUID());
+          setReturnStatus({
+            message:
+              "Checkout was canceled. Your item was returned to your cart and no payment was taken.",
+            tone: "cancelled",
+          });
+          await queryClient.invalidateQueries({ queryKey: ["cart"] });
+          await router.invalidate({ sync: true });
+        } catch {
+          setCheckoutKey(crypto.randomUUID());
+          setReturnStatus({
+            message:
+              "Checkout was canceled and no payment was taken. Your cart is ready when you are.",
+            tone: "cancelled",
+          });
+        } finally {
+          await clearReturnParams();
+          setIsResolvingReturn(false);
+        }
+      })();
+      return;
+    }
+    setIsResolvingReturn(false);
+  }, [
+    router,
+    search.canceled,
+    search.orderId,
+    search.session_id,
+    search.success,
+  ]);
+
   const cartItems = session ? serverCartItems : guestItems;
+  const statusBanner = returnStatus ? (
+    <div
+      role="status"
+      className={`mb-6 rounded-xl border p-4 text-left text-sm ${
+        returnStatus.tone === "cancelled"
+          ? "border-gold/30 bg-gold/5 text-foreground"
+          : "border-amber-400/30 bg-amber-400/5 text-amber-300"
+      }`}
+    >
+      {returnStatus.message}
+    </div>
+  ) : null;
 
   let subtotal = 0;
   for (const item of cartItems) {
@@ -166,14 +309,11 @@ function CheckoutComponent() {
         state: formData.state,
         zip: formData.zip,
       });
-    if (
-      !formData.name ||
-      !formData.email ||
-      !address.success
-    ) {
+    if (!formData.name || !formData.email || !address.success) {
       toast.error(
         address.success === false
-          ? (address.error.issues[0]?.message ?? "Complete the shipping address to see delivery rates")
+          ? (address.error.issues[0]?.message ??
+              "Complete the shipping address to see delivery rates")
           : "Complete the shipping address to see delivery rates"
       );
       return;
@@ -226,7 +366,9 @@ function CheckoutComponent() {
         phone: formData.phone || undefined,
       });
     if (!contactInfo.success) {
-      toast.error(contactInfo.error.issues[0]?.message ?? "Check your contact info");
+      toast.error(
+        contactInfo.error.issues[0]?.message ?? "Check your contact info"
+      );
       return;
     }
     // Workshop seats are tied to an account — guests must sign in first
@@ -256,7 +398,10 @@ function CheckoutComponent() {
           zip: formData.zip,
         });
       if (!address.success) {
-        toast.error(address.error.issues[0]?.message ?? "Please fill in your shipping address");
+        toast.error(
+          address.error.issues[0]?.message ??
+            "Please fill in your shipping address"
+        );
         return;
       }
       const validation = await validateConsignmentAddress({
@@ -277,6 +422,8 @@ function CheckoutComponent() {
       return;
     }
 
+    let committed = false;
+    let redirecting = false;
     setIsSubmitting(true);
     try {
       const payload: {
@@ -333,7 +480,14 @@ function CheckoutComponent() {
         }));
       }
 
-      const result = await createOrder({ data: payload });
+      const result = await createOrder({ data: { ...payload, checkoutKey } });
+      committed = true;
+      if (result.checkoutUrl) {
+        redirecting = true;
+        setIsRedirecting(true);
+        window.location.assign(result.checkoutUrl);
+        return;
+      }
       setOrderNumber(result.orderNumber);
       setOrderComplete(true);
 
@@ -343,10 +497,21 @@ function CheckoutComponent() {
       await queryClient.invalidateQueries({ queryKey: ["cart-count"] });
       await queryClient.invalidateQueries({ queryKey: ["admin"] });
       await router.invalidate({ sync: true });
-    } catch {
-      toast.error("Failed to place order");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("expired")) {
+        setCheckoutKey(crypto.randomUUID());
+      }
+      toast.error(
+        committed
+          ? "Order confirmed. Refresh to update your cart."
+          : message || "Could not start checkout. Check availability or retry."
+      );
     } finally {
-      setIsSubmitting(false);
+      if (!redirecting) {
+        setIsSubmitting(false);
+        setIsRedirecting(false);
+      }
     }
   };
 
@@ -362,8 +527,8 @@ function CheckoutComponent() {
               Order Confirmed
             </h1>
             <p className="text-muted-foreground">
-              Thank you for your order! We will send you an email confirmation
-              shortly.
+              Thank you for your order! Your payment is confirmed and your
+              receipt is available from Stripe.
             </p>
             <p className="text-sm text-gold font-medium">
               Order #{orderNumber}
@@ -379,6 +544,19 @@ function CheckoutComponent() {
     );
   }
 
+  if (isResolvingReturn) {
+    return (
+      <div className="container mx-auto max-w-7xl px-4 lg:px-8 py-20 text-center">
+        <h1 className="font-display text-2xl text-foreground mb-4">
+          Confirming your checkout…
+        </h1>
+        <p className="text-muted-foreground">
+          Please wait while we verify your payment with Stripe.
+        </p>
+      </div>
+    );
+  }
+
   if (!session && isLoadingGuest) {
     return (
       <div className="container mx-auto max-w-7xl px-4 lg:px-8 py-8">
@@ -390,9 +568,20 @@ function CheckoutComponent() {
   if (cartItems.length === 0) {
     return (
       <div className="container mx-auto max-w-7xl px-4 py-20 text-center">
+        <div className="mx-auto mb-6 max-w-md">{statusBanner}</div>
         <h1 className="font-display text-2xl text-foreground mb-4">
           Your cart is empty
         </h1>
+        {unavailableGuestCount > 0 && (
+          <p
+            role="status"
+            className="mx-auto mb-6 max-w-md text-sm text-amber-300"
+          >
+            {unavailableGuestCount === 1
+              ? "1 item in your cart is no longer available and was removed."
+              : `${unavailableGuestCount} items in your cart are no longer available and were removed.`}
+          </p>
+        )}
         <Link to="/shop">
           <Button className="bg-gold text-primary-foreground hover:bg-gold-dark">
             Continue Shopping
@@ -416,6 +605,19 @@ function CheckoutComponent() {
         Checkout
       </h1>
 
+      {statusBanner}
+
+      {unavailableGuestCount > 0 && (
+        <div
+          role="status"
+          className="mb-6 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-sm text-amber-300"
+        >
+          {unavailableGuestCount === 1
+            ? "1 item in your cart is no longer available and was removed."
+            : `${unavailableGuestCount} items in your cart are no longer available and were removed.`}
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-3 gap-12">
         {/* Form */}
         <div className="lg:col-span-2 space-y-8">
@@ -426,7 +628,9 @@ function CheckoutComponent() {
             </h2>
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="name">Full Name <RequiredMark /></Label>
+                <Label htmlFor="name">
+                  Full Name <RequiredMark />
+                </Label>
                 <Input
                   id="name"
                   value={formData.name}
@@ -438,7 +642,9 @@ function CheckoutComponent() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="email">Email <RequiredMark /></Label>
+                <Label htmlFor="email">
+                  Email <RequiredMark />
+                </Label>
                 <Input
                   id="email"
                   type="email"
@@ -555,7 +761,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2 sm:col-span-2">
-                  <Label htmlFor="address">Street Address <RequiredMark /></Label>
+                  <Label htmlFor="address">
+                    Street Address <RequiredMark />
+                  </Label>
                   <Input
                     id="address"
                     autoComplete="street-address"
@@ -571,7 +779,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="city">City <RequiredMark /></Label>
+                  <Label htmlFor="city">
+                    City <RequiredMark />
+                  </Label>
                   <Input
                     id="city"
                     value={formData.city}
@@ -584,7 +794,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="state">State <RequiredMark /></Label>
+                  <Label htmlFor="state">
+                    State <RequiredMark />
+                  </Label>
                   <Input
                     id="state"
                     autoComplete="address-level1"
@@ -605,7 +817,9 @@ function CheckoutComponent() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="zip">ZIP Code <RequiredMark /></Label>
+                  <Label htmlFor="zip">
+                    ZIP Code <RequiredMark />
+                  </Label>
                   <Input
                     id="zip"
                     autoComplete="postal-code"
@@ -770,11 +984,18 @@ function CheckoutComponent() {
 
             <Button
               className="w-full bg-gold text-primary-foreground hover:bg-gold-dark"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isRedirecting}
               onClick={handleSubmit}
             >
-              {isSubmitting ? "Processing..." : "Place Order"}
+              {isSubmitting || isRedirecting
+                ? "Starting secure checkout..."
+                : "Continue to Secure Checkout"}
             </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              Payment is completed on Stripe&apos;s secure hosted Checkout.
+              Prices, inventory and workshop seats are verified on our server
+              before payment.
+            </p>
           </div>
         </div>
       </div>

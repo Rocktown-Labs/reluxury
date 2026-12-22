@@ -2,6 +2,7 @@
 import { Badge } from "@reluxury/ui/components/badge";
 import { Button } from "@reluxury/ui/components/button";
 import { Input } from "@reluxury/ui/components/input";
+import { Label } from "@reluxury/ui/components/label";
 import {
   Table,
   TableBody,
@@ -31,7 +32,7 @@ import {
   CheckCircle,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -42,8 +43,13 @@ import {
   adminMarkReadyForPickup,
   adminRefundShippoLabel,
 } from "@/functions/admin";
+import { adminRefundOrder } from "@/functions/payments";
 import { adminOrderByIdQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
+import {
+  isTerminalRefundError,
+  refundErrorDisplayMessage,
+} from "@/lib/refund-errors";
 import type { ShippoRate } from "@/lib/shippo";
 
 export const Route = createFileRoute("/admin/orders/$orderId")({
@@ -92,11 +98,27 @@ const PACKAGE_WIDTH_ID = "shipping-package-width";
 const PACKAGE_HEIGHT_ID = "shipping-package-height";
 const PACKAGE_WEIGHT_ID = "shipping-package-weight";
 
+function getPaymentBadgeVariant(status: string) {
+  if (status === "paid") {
+    return "default" as const;
+  }
+  if (status === "failed" || status === "cancelled") {
+    return "destructive" as const;
+  }
+  return "outline" as const;
+}
+
 function AdminOrderDetailComponent() {
   const params = Route.useParams();
   const loaderData = Route.useLoaderData();
   const navigate = useNavigate();
   const [adminNotes, setAdminNotes] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [refundKey, setRefundKey] = useState(() => crypto.randomUUID());
+  const lastRefundAttemptRef = useRef<{
+    amountCents: number;
+    key: string;
+  } | null>(null);
 
   // Shippo Package Details
   const [weight, setWeight] = useState("10"); // in ounces (weighed on scale)
@@ -222,6 +244,27 @@ function AdminOrderDetailComponent() {
     },
   });
 
+  const refundOrderMutation = useMutation({
+    mutationFn: async (variables: {
+      data: { amountCents?: number; orderId: string; refundKey: string };
+    }) => adminRefundOrder(variables),
+    onError: (err) => {
+      if (isTerminalRefundError(err)) {
+        lastRefundAttemptRef.current = null;
+        setRefundKey(crypto.randomUUID());
+      }
+      toast.error(refundErrorDisplayMessage(err));
+    },
+    onSuccess: async () => {
+      toast.success("Stripe test refund recorded and notifications captured.");
+      lastRefundAttemptRef.current = null;
+      setRefundAmount("");
+      setRefundKey(crypto.randomUUID());
+      await queryClient.invalidateQueries({ queryKey: ["admin"] });
+      await refetch();
+    },
+  });
+
   if (!order) {
     return (
       <div className="container mx-auto p-8 text-center">
@@ -235,6 +278,16 @@ function AdminOrderDetailComponent() {
       </div>
     );
   }
+
+  const remainingCents = Math.max(
+    0,
+    Math.round((order.total - order.refundedAmount) * 100)
+  );
+  const numericRefund = Number(refundAmount);
+  const refundLabel =
+    refundAmount && Number.isFinite(numericRefund)
+      ? `$${numericRefund.toFixed(2)}`
+      : `remaining $${(remainingCents / 100).toFixed(2)}`;
 
   let shippingAddressObj: {
     name?: string;
@@ -270,9 +323,11 @@ function AdminOrderDetailComponent() {
     }
 
     updateStatusMutation.mutate({
-      adminNotes: notes,
-      id: order.id,
-      status,
+      data: {
+        adminNotes: notes,
+        id: order.id,
+        status,
+      },
     });
   };
 
@@ -477,6 +532,135 @@ function AdminOrderDetailComponent() {
 
         {/* Right Sidebar Column (Admin Notes & Actions) */}
         <div className="space-y-8">
+          <div className="bg-card border border-gold/10 rounded-xl p-6 space-y-4">
+            <h2 className="font-display text-xl font-light text-foreground border-b border-gold/5 pb-3">
+              Payment &amp; Refunds
+            </h2>
+            <div className="space-y-2 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Payment status</span>
+                <Badge variant={getPaymentBadgeVariant(order.paymentStatus)}>
+                  {order.paymentStatus.replaceAll("_", " ")}
+                </Badge>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Reservation</span>
+                <span>{order.reservationStatus}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Refunded</span>
+                <span className="font-mono">
+                  ${order.refundedAmount.toFixed(2)}
+                </span>
+              </div>
+              {order.paidAt && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">Paid at</span>
+                  <span>{new Date(order.paidAt).toLocaleString()}</span>
+                </div>
+              )}
+              {order.stripePaymentIntentId && (
+                <p className="break-all font-mono text-xs text-muted-foreground">
+                  PaymentIntent: {order.stripePaymentIntentId}
+                </p>
+              )}
+              {order.paymentFailureReason && (
+                <p className="text-xs text-amber-300">
+                  {order.paymentFailureReason}
+                </p>
+              )}
+            </div>
+            {(order.paymentStatus === "paid" ||
+              order.paymentStatus === "partially_refunded") &&
+              order.stripePaymentIntentId &&
+              remainingCents > 0 && (
+                <div className="space-y-3 border-t border-gold/10 pt-4">
+                  <Label htmlFor="refund-amount">
+                    Test refund amount (USD)
+                  </Label>
+                  <Input
+                    id="refund-amount"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    max={(remainingCents / 100).toFixed(2)}
+                    placeholder={(remainingCents / 100).toFixed(2)}
+                    value={refundAmount}
+                    onChange={(event) => setRefundAmount(event.target.value)}
+                    className="bg-background border-gold/10"
+                  />
+                  <Button
+                    variant="outline"
+                    className="w-full border-gold/30 text-gold hover:bg-gold/10"
+                    disabled={refundOrderMutation.isPending}
+                    onClick={() => {
+                      const parsedCents = refundAmount
+                        ? Math.round(Number(refundAmount) * 100)
+                        : remainingCents;
+                      if (
+                        !Number.isInteger(parsedCents) ||
+                        parsedCents <= 0 ||
+                        parsedCents > remainingCents
+                      ) {
+                        toast.error(
+                          `Enter an amount between $0.01 and $${(
+                            remainingCents / 100
+                          ).toFixed(2)}`
+                        );
+                        return;
+                      }
+                      const refundSummary =
+                        parsedCents === remainingCents
+                          ? `the full remaining balance of $${(
+                              remainingCents / 100
+                            ).toFixed(2)}`
+                          : `$${(parsedCents / 100).toFixed(2)}`;
+                      if (
+                        // oxlint-disable-next-line no-alert
+                        !confirm(
+                          `Refund ${refundSummary} for order ${order.orderNumber} via Stripe test mode? This cannot be undone.`
+                        )
+                      ) {
+                        return;
+                      }
+                      const lastAttempt = lastRefundAttemptRef.current;
+                      let attemptKey = refundKey;
+                      if (
+                        lastAttempt &&
+                        lastAttempt.amountCents !== parsedCents
+                      ) {
+                        attemptKey = crypto.randomUUID();
+                        setRefundKey(attemptKey);
+                      }
+                      lastRefundAttemptRef.current = {
+                        amountCents: parsedCents,
+                        key: attemptKey,
+                      };
+                      refundOrderMutation.mutate({
+                        data: {
+                          amountCents:
+                            parsedCents === remainingCents
+                              ? undefined
+                              : parsedCents,
+                          orderId: order.id,
+                          refundKey: attemptKey,
+                        },
+                      });
+                    }}
+                  >
+                    <RotateCcw className="mr-2 h-4 w-4" />
+                    {refundOrderMutation.isPending
+                      ? "Refunding via Stripe test mode..."
+                      : `Refund ${refundLabel}`}
+                  </Button>
+                  <p className="text-xs text-muted-foreground">
+                    Uses Stripe test mode only. Confirmation notifications are
+                    captured offline; no real email is sent.
+                  </p>
+                </div>
+              )}
+          </div>
+
           <div className="bg-card border border-gold/10 rounded-xl p-6 space-y-6">
             <h2 className="font-display text-xl font-light text-foreground border-b border-gold/5 pb-3">
               Order Fulfillment
@@ -534,7 +718,7 @@ function AdminOrderDetailComponent() {
                         className="w-full bg-gold hover:bg-gold-dark text-primary-foreground font-medium"
                         onClick={() =>
                           markReadyForPickupMutation.mutate({
-                            orderId: order.id,
+                            data: { orderId: order.id },
                           })
                         }
                         disabled={markReadyForPickupMutation.isPending}
@@ -664,11 +848,13 @@ function AdminOrderDetailComponent() {
                         className="w-full border-gold/30 text-gold hover:bg-gold/10 text-xs h-9"
                         onClick={() =>
                           getRatesMutation.mutate({
-                            height: Number.parseFloat(height),
-                            length: Number.parseFloat(length),
-                            orderId: order.id,
-                            weight: Number.parseFloat(weight),
-                            width: Number.parseFloat(width),
+                            data: {
+                              height: Number.parseFloat(height),
+                              length: Number.parseFloat(length),
+                              orderId: order.id,
+                              weight: Number.parseFloat(weight),
+                              width: Number.parseFloat(width),
+                            },
                           })
                         }
                         disabled={getRatesMutation.isPending}
@@ -726,8 +912,10 @@ function AdminOrderDetailComponent() {
                             className="w-full bg-gold hover:bg-gold-dark text-primary-foreground font-medium text-xs mt-2"
                             onClick={() =>
                               purchaseLabelMutation.mutate({
-                                orderId: order.id,
-                                rateObjectId: selectedRateId,
+                                data: {
+                                  orderId: order.id,
+                                  rateObjectId: selectedRateId,
+                                },
                               })
                             }
                             disabled={
@@ -807,7 +995,9 @@ function AdminOrderDetailComponent() {
                       variant="outline"
                       className="border-red-500/20 text-red-500 hover:bg-red-500/10 text-xs"
                       onClick={() =>
-                        refundLabelMutation.mutate({ orderId: order.id })
+                        refundLabelMutation.mutate({
+                          data: { orderId: order.id },
+                        })
                       }
                       disabled={refundLabelMutation.isPending}
                     >
@@ -865,9 +1055,11 @@ function AdminOrderDetailComponent() {
                 className="w-full border-gold/20 text-gold hover:bg-gold/10 text-xs"
                 onClick={() =>
                   updateStatusMutation.mutate({
-                    adminNotes,
-                    id: order.id,
-                    status: order.status,
+                    data: {
+                      adminNotes,
+                      id: order.id,
+                      status: order.status,
+                    },
                   })
                 }
                 disabled={updateStatusMutation.isPending}

@@ -73,10 +73,12 @@ function AdminAlterationDetailComponent() {
 
   const handleUpdate = (status?: typeof booking.status) => {
     updateMutation.mutate({
-      adminNotes: adminNotes || booking.adminNotes,
-      id: booking.id,
-      price: price ? Number(price) : booking.price,
-      status: status ?? booking.status,
+      data: {
+        adminNotes: adminNotes || booking.adminNotes,
+        id: booking.id,
+        price: price ? Number(price) : booking.price,
+        status: status ?? booking.status,
+      },
     });
   };
 

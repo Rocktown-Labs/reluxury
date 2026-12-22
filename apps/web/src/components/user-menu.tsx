@@ -48,7 +48,10 @@ export default function UserMenu() {
     );
   }
 
-  const isAdmin = session.user.role === "admin";
+  const isAdmin = Boolean(
+    session.staff?.isActive &&
+    (session.staff.role === "owner" || session.staff.role === "admin")
+  );
 
   return (
     <DropdownMenu>

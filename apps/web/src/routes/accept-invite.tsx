@@ -50,14 +50,17 @@ function RouteComponent() {
   }
 
   if (!session) {
+    const redirectPath = token
+      ? `/accept-invite?token=${encodeURIComponent(token)}`
+      : "/accept-invite";
     return (
       <div className="mx-auto w-full mt-10 max-w-md p-6 text-center space-y-4">
         <h1 className="text-3xl font-bold">Team Invitation</h1>
         <p className="text-sm text-muted-foreground">
           Sign in (or create your account) with your invited email address
-          first, then reopen this invitation link.
+          first, then continue to accept this invitation.
         </p>
-        <Link to="/login">
+        <Link search={{ redirect: redirectPath }} to="/login">
           <Button className="w-full">Go to Sign In</Button>
         </Link>
       </div>

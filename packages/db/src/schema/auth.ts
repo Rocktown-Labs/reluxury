@@ -1,5 +1,11 @@
 import { relations, sql } from "drizzle-orm";
-import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
+import {
+  sqliteTable,
+  text,
+  integer,
+  index,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 import {
   orders,
@@ -99,6 +105,42 @@ export const verification = sqliteTable(
     value: text("value").notNull(),
   },
   (table) => [index("verification_identifier_idx").on(table.identifier)]
+);
+
+export const mailCaptures = sqliteTable(
+  "mail_captures",
+  {
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    dedupeKey: text("dedupe_key"),
+    error: text("error"),
+    html: text("html").notNull(),
+    id: text("id").primaryKey(),
+    kind: text("kind").notNull(),
+    recipient: text("recipient").notNull(),
+    status: text("status").default("captured").notNull(),
+    subject: text("subject").notNull(),
+  },
+  (table) => [
+    index("mail_captures_recipient_idx").on(table.recipient, table.createdAt),
+    uniqueIndex("mail_captures_dedupe_idx").on(table.dedupeKey),
+  ]
+);
+
+export const ownerSetupTokens = sqliteTable(
+  "owner_setup_tokens",
+  {
+    consumedAt: integer("consumed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    email: text("email").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    id: text("id").primaryKey(),
+    tokenHash: text("token_hash").notNull().unique(),
+  },
+  (table) => [index("owner_setup_tokens_email_idx").on(table.email)]
 );
 
 export const userRelations = relations(user, ({ many }) => ({

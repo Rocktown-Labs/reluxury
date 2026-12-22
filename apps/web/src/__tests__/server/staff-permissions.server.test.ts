@@ -1,5 +1,3 @@
-import { describe, expect, it } from "vitest";
-
 import {
   getPermissionsForRole,
   hasPermission,
@@ -7,10 +5,14 @@ import {
   isValidRole,
   parseStaffPermissions,
 } from "@reluxury/auth/permissions";
+import { describe, expect, it } from "vitest";
+
 import {
+  assertCanAssignStaffRole,
   isFullAccess,
   requireStaffPermission,
 } from "../../lib/staff-auth";
+import type { StaffSession } from "../../lib/staff-auth";
 
 describe("staff permission maps", () => {
   it("grants owners and admins every permission", () => {
@@ -92,13 +94,53 @@ describe("requireStaffPermission", () => {
     ).toThrow("Unauthorized");
   });
 
-  it("lets promoted admins through without a staff row", () => {
+  it("denies promoted admins without an active staff row", () => {
     expect(() =>
       requireStaffPermission(
         { session: { user: { role: "admin" } } },
         "settings.manage"
       )
-    ).not.toThrow();
+    ).toThrow("Forbidden");
+  });
+
+  it("denies deactivated staff even when user.role is admin", () => {
+    expect(() =>
+      requireStaffPermission(
+        {
+          session: {
+            staff: {
+              id: "s0",
+              isActive: false,
+              permissions: getPermissionsForRole("owner"),
+              role: "owner",
+              title: null,
+            },
+            user: { role: "admin" },
+          },
+        },
+        "settings.manage"
+      )
+    ).toThrow("Forbidden");
+  });
+
+  it("denies banned users even with an active staff row", () => {
+    expect(() =>
+      requireStaffPermission(
+        {
+          session: {
+            staff: {
+              id: "s9",
+              isActive: true,
+              permissions: [],
+              role: "owner",
+              title: null,
+            },
+            user: { banned: true, role: "admin" },
+          },
+        },
+        "settings.manage"
+      )
+    ).toThrow("Unauthorized");
   });
 
   it("lets owner and admin staff roles through", () => {
@@ -172,5 +214,79 @@ describe("requireStaffPermission", () => {
 describe("isFullAccess", () => {
   it("is false without a session", () => {
     expect(isFullAccess(null)).toBe(false);
+  });
+
+  it("is false for role-only admins without active staff", () => {
+    expect(isFullAccess({ user: { role: "admin" } })).toBe(false);
+  });
+
+  it("is true for active owner/admin staff only", () => {
+    for (const role of ["owner", "admin"] as const) {
+      expect(
+        isFullAccess({
+          staff: {
+            id: "s1",
+            isActive: true,
+            permissions: [],
+            role,
+            title: null,
+          },
+          user: { role: "customer" },
+        })
+      ).toBe(true);
+    }
+    expect(
+      isFullAccess({
+        staff: {
+          id: "s1",
+          isActive: false,
+          permissions: [],
+          role: "owner",
+          title: null,
+        },
+        user: { role: "admin" },
+      })
+    ).toBe(false);
+  });
+});
+
+describe("assertCanAssignStaffRole", () => {
+  const sessionFor = (
+    role: "owner" | "admin" | "tailor",
+    permissions: string[]
+  ): StaffSession => ({
+    staff: {
+      id: "s1",
+      isActive: true,
+      permissions: permissions as StaffSession["staff"] extends {
+        permissions: infer P;
+      }
+        ? P
+        : never,
+      role,
+      title: null,
+    },
+    user: { role: "customer" },
+  });
+
+  it("lets owners grant owner and admin", () => {
+    const owner = sessionFor("owner", getPermissionsForRole("owner"));
+    expect(() => assertCanAssignStaffRole(owner, "owner")).not.toThrow();
+    expect(() => assertCanAssignStaffRole(owner, "admin")).not.toThrow();
+  });
+
+  it("stops admins from granting owner", () => {
+    const admin = sessionFor("admin", getPermissionsForRole("admin"));
+    expect(() => assertCanAssignStaffRole(admin, "owner")).toThrow("owner");
+    expect(() => assertCanAssignStaffRole(admin, "admin")).not.toThrow();
+  });
+
+  it("stops non-privileged staff from granting admin/owner", () => {
+    const tailor = sessionFor("tailor", [
+      ...getPermissionsForRole("tailor"),
+      "staff.manage",
+    ]);
+    expect(() => assertCanAssignStaffRole(tailor, "admin")).toThrow();
+    expect(() => assertCanAssignStaffRole(tailor, "tailor")).not.toThrow();
   });
 });

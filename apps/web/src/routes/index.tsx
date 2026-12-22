@@ -1,6 +1,5 @@
 /* oxlint-disable no-use-before-define, func-style */
 import { Button } from "@reluxury/ui/components/button";
-import { SkeletonEventCard } from "@reluxury/ui/components/skeleton-event-card";
 import { SkeletonGrid } from "@reluxury/ui/components/skeleton-grid";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -27,7 +26,7 @@ import {
   promotionsQueryOptions,
   footerContactQueryOptions,
 } from "@/lib/queries";
-import { getDateValue, isUpcomingWorkshop } from "@/lib/workshops";
+import { selectHomepageWorkshops } from "@/lib/workshops";
 
 export const Route = createFileRoute("/")({
   component: HomeComponent,
@@ -43,9 +42,11 @@ function HomeComponent() {
   const loaderData = Route.useLoaderData();
 
   const { data: contact } = useQuery(footerContactQueryOptions());
-  const address = contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
+  const address =
+    contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
   const phone = contact?.phone ?? "(501) 404-8696";
-  const hours = contact?.hours ?? "Tue–Fri: 10am–6pm\nSat: 10am–5pm\nSun–Mon: Closed";
+  const hours =
+    contact?.hours ?? "Tue–Fri: 10am–6pm\nSat: 10am–5pm\nSun–Mon: Closed";
   const [addressLine, ...addressRest] = address.split("\n");
 
   const { data: featured, isLoading: featuredLoading } = useQuery({
@@ -58,7 +59,7 @@ function HomeComponent() {
     initialData: loaderData.newArrivals,
   });
 
-  const { data: events, isLoading: eventsLoading } = useQuery({
+  const { data: events } = useQuery({
     ...eventsQueryOptions(),
     initialData: loaderData.events,
   });
@@ -68,12 +69,10 @@ function HomeComponent() {
     initialData: loaderData.promotions,
   });
 
-  const upcomingWorkshops = [...(events ?? [])]
-    .filter((event) => isUpcomingWorkshop(event.startDate))
-    .toSorted(
-      (a, b) =>
-        (getDateValue(a.startDate) ?? 0) - (getDateValue(b.startDate) ?? 0)
-    );
+  const upcomingWorkshops = selectHomepageWorkshops(events ?? [], {
+    limit: 3,
+  });
+  const showUpcomingWorkshops = upcomingWorkshops.length > 0;
 
   return (
     <div className="flex flex-col">
@@ -179,6 +178,47 @@ function HomeComponent() {
           </div>
         </div>
       </section>
+
+      {/* Upcoming Workshops — near top, published future workshops in date order */}
+      {showUpcomingWorkshops && (
+        <section
+          id="upcoming-workshops"
+          aria-labelledby="upcoming-workshops-heading"
+          className="border-b border-gold/10 bg-card py-16 lg:py-20"
+        >
+          <div className="container mx-auto max-w-7xl px-4 lg:px-8">
+            <div className="mb-8 flex items-end justify-between gap-4 lg:mb-10">
+              <div className="space-y-2">
+                <p className="text-xs font-medium uppercase tracking-[0.2em] text-gold">
+                  Coming Up
+                </p>
+                <h2
+                  id="upcoming-workshops-heading"
+                  className="font-display text-3xl font-light text-foreground lg:text-4xl"
+                >
+                  Upcoming Workshops
+                </h2>
+              </div>
+              <Link
+                to="/events"
+                className="flex shrink-0 items-center gap-2 text-sm text-gold transition-colors hover:text-gold-light"
+              >
+                View All <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+            <div className="-mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:mx-0 md:grid md:grid-cols-3 md:gap-6 md:overflow-visible md:px-0">
+              {upcomingWorkshops.map((event) => (
+                <div
+                  key={event.id}
+                  className="min-w-[18rem] snap-start sm:min-w-[20rem] md:min-w-0"
+                >
+                  <EventCard event={event} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Featured Products — horizontal scroll all screens */}
       <section className="py-20">
@@ -359,50 +399,6 @@ function HomeComponent() {
           )}
         </div>
       </section>
-
-      {/* Workshops — horizontal scroll all screens */}
-      {upcomingWorkshops.length > 0 && (
-        <section className="py-20 bg-card border-y border-gold/10">
-          <div className="container mx-auto max-w-7xl px-4 lg:px-8">
-            <div className="flex items-end justify-between mb-12">
-              <div className="space-y-2">
-                <p className="text-xs font-medium uppercase tracking-[0.2em] text-gold">
-                  Coming Up
-                </p>
-                <h2 className="font-display text-3xl lg:text-4xl font-light text-foreground">
-                  Upcoming Workshops
-                </h2>
-              </div>
-              <Link
-                to="/events"
-                className="hidden sm:flex items-center gap-2 text-sm text-gold hover:text-gold-light transition-colors"
-              >
-                View All <ArrowRight className="h-4 w-4" />
-              </Link>
-            </div>
-            {eventsLoading ? (
-              <div className="-mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-1">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <div key={i} className="min-w-[20rem] snap-start">
-                    <SkeletonEventCard />
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="-mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-1">
-                {upcomingWorkshops.map((event) => (
-                  <div
-                    key={event.id}
-                    className="min-w-[20rem] snap-start md:min-w-0 md:flex-1"
-                  >
-                    <EventCard event={event} />
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
 
       {/* Visit Us */}
       <section className="py-20">

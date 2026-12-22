@@ -4,6 +4,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { eq, and, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { getConsignmentSaleBlock } from "@/lib/consignment-store";
+import { requireDb } from "@/lib/db";
 import { authMiddleware } from "@/middleware/auth";
 
 export const getCart = createServerFn({ method: "GET" })
@@ -41,7 +43,17 @@ export const addToCart = createServerFn({ method: "POST" })
     if (!context.session) {
       throw new Error("Unauthorized");
     }
-    const db = createDb();
+    const db = requireDb(createDb());
+    const product = await db.query.products.findFirst({
+      where: eq(products.id, data.productId),
+    });
+    if (!product || !product.isActive) {
+      throw new Error("This item is not available");
+    }
+    const block = await getConsignmentSaleBlock(db, data.productId);
+    if (block) {
+      throw new Error(block);
+    }
     const existing = await db.query.cartItems.findFirst({
       where: and(
         eq(cartItems.userId, context.session.user.id),
@@ -143,7 +155,7 @@ export const mergeGuestCartIntoUserCart = createServerFn({ method: "POST" })
       throw new Error("Unauthorized");
     }
 
-    const db = createDb();
+    const db = requireDb(createDb());
     for (const item of data.items) {
       const product = await db.query.products.findFirst({
         where: and(
@@ -153,6 +165,9 @@ export const mergeGuestCartIntoUserCart = createServerFn({ method: "POST" })
       });
 
       if (!product) {
+        continue;
+      }
+      if (await getConsignmentSaleBlock(db, item.productId)) {
         continue;
       }
 

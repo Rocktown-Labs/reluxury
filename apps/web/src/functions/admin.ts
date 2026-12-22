@@ -1,3 +1,4 @@
+import { sendAppEmail } from "@reluxury/auth/mail";
 import { createDb, readBusinessContact } from "@reluxury/db";
 import {
   products,
@@ -12,13 +13,10 @@ import {
   shifts,
   categories,
   cartItems,
+  consignmentItems,
 } from "@reluxury/db/schema";
 import { env } from "@reluxury/env/server";
-import {
-  EMAIL_FROM,
-  sendViaResend,
-  tailoringStatusHtml,
-} from "@reluxury/transactional";
+import { EMAIL_FROM, tailoringStatusHtml } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
 import {
   eq,
@@ -35,15 +33,16 @@ import {
 import { z } from "zod";
 
 import { auditAction } from "@/lib/audit";
+import { canSellConsignmentOnline } from "@/lib/consignment";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import {
   LOW_STOCK_THRESHOLD_KEY,
   readLowStockThreshold,
 } from "@/lib/inventory";
-import { shippo } from "@/lib/shippo";
-import { shiftCoversCentralDay } from "@/lib/shifts";
 import { offShiftWarning } from "@/lib/shift-warnings";
+import { shiftCoversCentralDay } from "@/lib/shifts";
+import { shippo } from "@/lib/shippo";
 import { isFullAccess, requireStaffPermission } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
@@ -112,7 +111,7 @@ async function syncWorkshopToCartProduct(
     gender: "unisex" as const,
     isActive: event.isActive,
     price: event.price,
-    quantity: event.capacity ?? 999,
+    quantity: sql`max(0, ${event.capacity ?? 999} - (select coalesce(sum(seats),0) from event_registrations where event_id=${event.id} and status<>'cancelled'))`,
     sizes: JSON.stringify(["Registration"]),
     slug: `event-${event.slug}`,
     title: event.title,
@@ -244,6 +243,58 @@ export const adminCreateProduct = createServerFn({ method: "POST" })
     return { id };
   });
 
+async function assertLinkedConsignmentUpdateAllowed(
+  db: AppDb,
+  productId: string,
+  updateData: { isActive?: boolean; price?: number; salePrice?: number | null }
+) {
+  if (
+    updateData.price === undefined &&
+    updateData.salePrice === undefined &&
+    updateData.isActive !== true
+  ) {
+    return;
+  }
+  const [linked, current] = await Promise.all([
+    db.query.consignmentItems.findMany({
+      where: eq(consignmentItems.productId, productId),
+    }),
+    db.query.products.findFirst({
+      columns: { isActive: true, salePrice: true },
+      where: eq(products.id, productId),
+    }),
+  ]);
+  const agreedItem = linked.find((item) => item.termsStatus === "agreed");
+  if (agreedItem) {
+    if (
+      updateData.price !== undefined &&
+      updateData.price !== agreedItem.listingPrice
+    ) {
+      throw new Error(
+        "Price is locked by this item's agreed consignment terms snapshot"
+      );
+    }
+    if (
+      updateData.salePrice !== undefined &&
+      updateData.salePrice !== null &&
+      updateData.salePrice !== current?.salePrice
+    ) {
+      throw new Error(
+        "Discounts are locked by this item's agreed consignment terms snapshot"
+      );
+    }
+  }
+  if (
+    updateData.isActive === true &&
+    current?.isActive !== true &&
+    linked.some((item) => !canSellConsignmentOnline(item))
+  ) {
+    throw new Error(
+      "Agree consignment terms and publish this item from the Consignment tab before activating it online"
+    );
+  }
+}
+
 export const adminUpdateProduct = createServerFn({ method: "POST" })
   .inputValidator(
     z.object({
@@ -324,6 +375,8 @@ export const adminUpdateProduct = createServerFn({ method: "POST" })
       update.tags = JSON.stringify(updateData.tags);
     }
 
+    await assertLinkedConsignmentUpdateAllowed(requireDb(db), id, updateData);
+
     await db.update(products).set(update).where(eq(products.id, id));
     return { success: true };
   });
@@ -336,7 +389,12 @@ export const adminDeleteProduct = createServerFn({ method: "POST" })
     const db = createDb();
     await db.delete(productImages).where(eq(productImages.productId, id));
     await db.delete(products).where(eq(products.id, id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "product.deleted", entityId: id ?? undefined, entityType: "product" });
+    await auditAction({
+      action: "product.deleted",
+      actorUserId: context.session?.user.id,
+      entityId: id ?? undefined,
+      entityType: "product",
+    });
     return { success: true };
   });
 
@@ -356,7 +414,12 @@ export const adminBulkDeleteProducts = createServerFn({ method: "POST" })
         "Some products are linked to orders and cannot be deleted"
       );
     }
-    await auditAction({ actorUserId: context.session?.user.id, action: "product.bulk_deleted", entityType: "product", details: { count: ids.length } });
+    await auditAction({
+      action: "product.bulk_deleted",
+      actorUserId: context.session?.user.id,
+      details: { count: ids.length },
+      entityType: "product",
+    });
     return { deleted: ids.length };
   });
 
@@ -524,7 +587,12 @@ export const adminUpdateOrderStatus = createServerFn({ method: "POST" })
       .update(orders)
       .set({ adminNotes: data.adminNotes ?? undefined, status: data.status })
       .where(eq(orders.id, data.id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "order.status_changed", entityId: data.id ?? undefined, entityType: "order" });
+    await auditAction({
+      action: "order.status_changed",
+      actorUserId: context.session?.user.id,
+      entityId: data.id ?? undefined,
+      entityType: "order",
+    });
     return { success: true };
   });
 
@@ -545,7 +613,12 @@ export const adminDeleteOrder = createServerFn({ method: "POST" })
     }
     await db.delete(orderItems).where(eq(orderItems.orderId, id));
     await db.delete(orders).where(eq(orders.id, id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "order.deleted", entityId: id ?? undefined, entityType: "order" });
+    await auditAction({
+      action: "order.deleted",
+      actorUserId: context.session?.user.id,
+      entityId: id ?? undefined,
+      entityType: "order",
+    });
     return { success: true };
   });
 
@@ -596,6 +669,7 @@ export const adminCreateEvent = createServerFn({ method: "POST" })
       endDate: data.endDate ? new Date(data.endDate) : null,
       instructor: instructor ?? undefined,
       isActive: true,
+      startDate: new Date(data.startDate),
     });
     const event = await db.query.events.findFirst({
       where: eq(events.id, id),
@@ -603,7 +677,12 @@ export const adminCreateEvent = createServerFn({ method: "POST" })
     if (event) {
       await syncWorkshopToCartProduct(db, event);
     }
-    await auditAction({ actorUserId: context.session?.user.id, action: "event.created", entityId: id, entityType: "event" });
+    await auditAction({
+      action: "event.created",
+      actorUserId: context.session?.user.id,
+      entityId: id,
+      entityType: "event",
+    });
     return { id };
   });
 
@@ -667,7 +746,12 @@ export const adminUpdateEvent = createServerFn({ method: "POST" })
     if (event) {
       await syncWorkshopToCartProduct(db, event);
     }
-    await auditAction({ actorUserId: context.session?.user.id, action: "event.updated", entityId: data.id ?? undefined, entityType: "event" });
+    await auditAction({
+      action: "event.updated",
+      actorUserId: context.session?.user.id,
+      entityId: data.id ?? undefined,
+      entityType: "event",
+    });
     return { success: true };
   });
 
@@ -680,7 +764,12 @@ export const adminDeleteEvent = createServerFn({ method: "POST" })
     await db.delete(productImages).where(eq(productImages.productId, id));
     await db.delete(products).where(eq(products.id, id));
     await db.delete(events).where(eq(events.id, id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "event.deleted", entityId: id ?? undefined, entityType: "event" });
+    await auditAction({
+      action: "event.deleted",
+      actorUserId: context.session?.user.id,
+      entityId: id ?? undefined,
+      entityType: "event",
+    });
     return { success: true };
   });
 
@@ -693,7 +782,12 @@ export const adminBulkDeleteEvents = createServerFn({ method: "POST" })
     await db.delete(productImages).where(inArray(productImages.productId, ids));
     await db.delete(products).where(inArray(products.id, ids));
     await db.delete(events).where(inArray(events.id, ids));
-    await auditAction({ actorUserId: context.session?.user.id, action: "event.bulk_deleted", entityType: "event", details: { count: ids.length } });
+    await auditAction({
+      action: "event.bulk_deleted",
+      actorUserId: context.session?.user.id,
+      details: { count: ids.length },
+      entityType: "event",
+    });
     return { deleted: ids.length };
   });
 
@@ -739,8 +833,7 @@ export const adminUpdateAlteration = createServerFn({ method: "POST" })
       if (booking?.user?.email) {
         try {
           const business = await readBusinessContact(db);
-          await sendViaResend({
-            apiKey: env.RESEND_API_KEY ?? "",
+          await sendAppEmail({
             from: EMAIL_FROM.tailoring,
             html: tailoringStatusHtml({
               business,
@@ -748,6 +841,7 @@ export const adminUpdateAlteration = createServerFn({ method: "POST" })
               serviceType: booking.serviceType,
               status: data.status.replaceAll("_", " "),
             }),
+            kind: "tailoring.status_update",
             subject: `Tailoring update — ${booking.serviceType} ${data.status.replaceAll("_", " ")}`,
             to: booking.user.email,
           });
@@ -756,7 +850,12 @@ export const adminUpdateAlteration = createServerFn({ method: "POST" })
         }
       }
     }
-    await auditAction({ actorUserId: context.session?.user.id, action: "alteration.updated", entityId: data.id ?? undefined, entityType: "alteration" });
+    await auditAction({
+      action: "alteration.updated",
+      actorUserId: context.session?.user.id,
+      entityId: data.id ?? undefined,
+      entityType: "alteration",
+    });
     return { success: true };
   });
 
@@ -884,7 +983,10 @@ export const adminClaimAlteration = createServerFn({ method: "POST" })
     const name = context.session?.user.name ?? "Team member";
     await db
       .update(alterationBookings)
-      .set({ assignedUserId: context.session?.user.id ?? null, assignedUserName: name })
+      .set({
+        assignedUserId: context.session?.user.id ?? null,
+        assignedUserName: name,
+      })
       .where(eq(alterationBookings.id, id));
     await auditAction({
       action: "alteration.claimed",
@@ -993,7 +1095,12 @@ export const adminDeletePromotion = createServerFn({ method: "POST" })
     requireStaffPermission(context, "marketing.manage");
     const db = createDb();
     await db.delete(promotions).where(eq(promotions.id, id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "promotion.deleted", entityId: id ?? undefined, entityType: "promotion" });
+    await auditAction({
+      action: "promotion.deleted",
+      actorUserId: context.session?.user.id,
+      entityId: id ?? undefined,
+      entityType: "promotion",
+    });
     return { success: true };
   });
 
@@ -1091,7 +1198,7 @@ export const adminGetEventById = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "workshops.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     return db.query.events.findFirst({
       where: eq(events.id, id),
       with: {
@@ -1428,7 +1535,12 @@ export const adminDeleteCategory = createServerFn({ method: "POST" })
     requireStaffPermission(context, "products.manage");
     const db = createDb();
     await db.delete(categories).where(eq(categories.id, id));
-    await auditAction({ actorUserId: context.session?.user.id, action: "category.deleted", entityId: id ?? undefined, entityType: "category" });
+    await auditAction({
+      action: "category.deleted",
+      actorUserId: context.session?.user.id,
+      entityId: id ?? undefined,
+      entityType: "category",
+    });
     return { success: true };
   });
 

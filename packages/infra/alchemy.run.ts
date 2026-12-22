@@ -1,5 +1,5 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
 import { Stack } from "alchemy/Stack";
 import { config } from "dotenv";
 import * as Config from "effect/Config";
@@ -41,7 +41,7 @@ export const Web = Cloudflare.Website.Vite(
     // cookies and origin checks work on the preview hostname.
     // PR previews get a first-party subdomain (pr-<n>.reluxury.shop) so
     // OAuth callbacks and cookies behave like production.
-    let baseUrl: string;
+    let baseUrl: string | typeof Cloudflare.Worker.URL;
     if (isProd) {
       baseUrl = `https://${PROD_DOMAIN}`;
     } else if (isPreview) {
@@ -64,16 +64,23 @@ export const Web = Cloudflare.Website.Vite(
       // so Cloudflare provisions DNS + certificates automatically.
       domain,
       env: {
-        ADMIN_EMAILS: process.env.ADMIN_EMAILS ?? "admin@reluxury.shop",
+        // Configured inbox(es) allowed to request owner verification. No
+        // hardcoded default: an empty value disables owner setup entirely.
+        // Preview stages never receive a real owner inbox, so no preview can
+        // grant owner access.
+        ADMIN_EMAILS: isPreview ? "" : (process.env.ADMIN_EMAILS ?? ""),
         BETTER_AUTH_SECRET: Config.Redacted("BETTER_AUTH_SECRET"),
         BETTER_AUTH_URL: baseUrl,
-        CORS_ORIGIN:
-          isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,
+        CORS_ORIGIN: isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,
         DB: Database,
+        // Cloudflare Email Service binding. Only used when MAIL_MODE is
+        // "cloudflare" (production); preview/local capture mail in D1.
+        EMAIL: Cloudflare.Email.SendEmail("EMAIL"),
         GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
         GOOGLE_CLIENT_SECRET: Config.Redacted("GOOGLE_CLIENT_SECRET").pipe(
           Config.withDefault(Redacted.make(""))
         ),
+        MAIL_MODE: isProd ? "cloudflare" : "capture",
         PRODUCT_IMAGES: ProductImages,
         // Static per-stage fallback: resolving the live r2.dev hostname via
         // Output.fromEffect breaks plan diffing on this beta, and the prod
@@ -86,12 +93,28 @@ export const Web = Cloudflare.Website.Vite(
         RADAR_SECRET_KEY: Config.Redacted("RADAR_SECRET_KEY").pipe(
           Config.withDefault(Redacted.make(""))
         ),
+        // Retained for legacy Resend webhook signature setup; never used for
+        // outbound mail (all outbound mail goes through Cloudflare Email).
         RESEND_API_KEY: Config.Redacted("RESEND_API_KEY").pipe(
           Config.withDefault(Redacted.make(""))
         ),
         RESEND_WEBHOOK_SECRET: Config.Redacted("RESEND_WEBHOOK_SECRET").pipe(
           Config.withDefault(Redacted.make(""))
         ),
+        // Stripe keys are stage-isolated: only production runs live, and
+        // every other stage (preview, dev) stays in test mode with no keys
+        // injected by CI.
+        STRIPE_MODE: isProd ? "live" : "test",
+        STRIPE_SECRET_KEY: isPreview
+          ? ""
+          : Config.Redacted("STRIPE_SECRET_KEY").pipe(
+              Config.withDefault(Redacted.make(""))
+            ),
+        STRIPE_WEBHOOK_SECRET: isPreview
+          ? ""
+          : Config.Redacted("STRIPE_WEBHOOK_SECRET").pipe(
+              Config.withDefault(Redacted.make(""))
+            ),
         TURNSTILE_SECRET_KEY: Config.Redacted("TURNSTILE_SECRET_KEY").pipe(
           Config.withDefault(Redacted.make(""))
         ),

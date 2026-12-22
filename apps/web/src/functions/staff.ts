@@ -1,3 +1,4 @@
+import { getAppBaseUrl, sendAppEmail } from "@reluxury/auth/mail";
 import {
   getPermissionsForRole,
   isValidPermission,
@@ -9,36 +10,59 @@ import {
   staffMembers,
   staffInvitations,
   auditLog,
+  session as authSession,
   shifts,
   storeSettings,
   user,
 } from "@reluxury/db/schema";
-import { env } from "@reluxury/env/server";
 import {
   EMAIL_FROM,
-  sendViaResend,
   shiftReminderHtml,
   staffInvitationHtml,
 } from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
-import { eq, and, desc, gte, asc } from "drizzle-orm";
+import { eq, and, desc, gte, asc, ne } from "drizzle-orm";
 import { z } from "zod";
 
 import { auditAction } from "@/lib/audit";
 import { requireDb } from "@/lib/db";
+import type { AppDb } from "@/lib/db";
 import { centralDayKey, centralTime } from "@/lib/shifts";
-import { requireStaffPermission } from "@/lib/staff-auth";
+import {
+  assertCanAssignStaffRole,
+  isFullAccess,
+  requireStaffPermission,
+} from "@/lib/staff-auth";
 import type { SessionWithStaff } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function inviteUrl(token: string): string {
-  return `https://reluxury.shop/accept-invite?token=${token}`;
+  return `${getAppBaseUrl()}/accept-invite?token=${encodeURIComponent(token)}`;
+}
+
+async function revokeUserSessions(
+  db: AppDb,
+  userId: string,
+  keepToken?: string
+): Promise<void> {
+  const where = keepToken
+    ? and(eq(authSession.userId, userId), ne(authSession.token, keepToken))
+    : eq(authSession.userId, userId);
+  await db.delete(authSession).where(where);
+}
+
+async function setUserRole(
+  db: AppDb,
+  userId: string,
+  role: "admin" | "customer"
+): Promise<void> {
+  await db.update(user).set({ role }).where(eq(user.id, userId));
 }
 
 async function countActiveOwners(
-  db: ReturnType<typeof createDb>,
+  db: AppDb,
   excludeUserId?: string
 ): Promise<number> {
   const owners = await db.query.staffMembers.findMany({
@@ -54,10 +78,10 @@ export const adminGetMyStaffContext = createServerFn({ method: "GET" })
     if (!session) {
       return { isFullAdmin: false, staff: null };
     }
-    if (session.user.role === "admin") {
-      return { isFullAdmin: true, staff: session.staff ?? null };
-    }
-    return { isFullAdmin: false, staff: session.staff ?? null };
+    return {
+      isFullAdmin: isFullAccess(session),
+      staff: session.staff ?? null,
+    };
   });
 
 export const adminGetStaffList = createServerFn({ method: "GET" })
@@ -92,14 +116,43 @@ export const adminInviteStaff = createServerFn({ method: "POST" })
     if (!isValidRole(data.role)) {
       throw new Error("Invalid role");
     }
+    assertCanAssignStaffRole(context.session, data.role);
     const permissions = (
       data.permissions ?? getPermissionsForRole(data.role)
     ).filter(isValidPermission);
-    const db = createDb();
+    const email = data.email.trim().toLowerCase();
+    const db = requireDb(createDb());
+    const existingUser = await db.query.user.findFirst({
+      where: eq(user.email, email),
+    });
+    if (existingUser?.banned) {
+      throw new Error("This email belongs to a suspended account");
+    }
+    if (existingUser) {
+      const activeMember = await db.query.staffMembers.findFirst({
+        where: and(
+          eq(staffMembers.userId, existingUser.id),
+          eq(staffMembers.isActive, true)
+        ),
+      });
+      if (activeMember) {
+        throw new Error("This email already belongs to an active staff member");
+      }
+    }
+    // Only one live invitation per inbox.
+    await db
+      .update(staffInvitations)
+      .set({ status: "revoked" })
+      .where(
+        and(
+          eq(staffInvitations.email, email),
+          eq(staffInvitations.status, "pending")
+        )
+      );
     const token = crypto.randomUUID();
     const id = crypto.randomUUID();
     await db.insert(staffInvitations).values({
-      email: data.email.toLowerCase(),
+      email,
       expiresAt: new Date(Date.now() + INVITE_TTL_MS),
       id,
       invitedBy: context.session?.user.id ?? "",
@@ -112,30 +165,67 @@ export const adminInviteStaff = createServerFn({ method: "POST" })
     await auditAction({
       action: "staff.invited",
       actorUserId: context.session?.user.id,
-      details: { email: data.email, role: data.role },
+      details: { email, role: data.role },
       entityId: id,
       entityType: "staff_invitation",
     });
-    const apiKey = env.RESEND_API_KEY ?? "";
-    if (apiKey) {
-      try {
-        await sendViaResend({
-          apiKey,
-          from: EMAIL_FROM.noreply,
-          html: staffInvitationHtml({
-            inviteUrl: inviteUrl(token),
-            inviterName: context.session?.user.name ?? "ReLUXURY",
-            roleTitle: data.role,
-          }),
-          subject: "You're invited to the ReLUXURY team",
-          to: data.email,
-        });
-      } catch (error) {
-        console.error("Staff invite email failed", error);
+    try {
+      const result = await sendAppEmail({
+        from: EMAIL_FROM.noreply,
+        html: staffInvitationHtml({
+          inviteUrl: inviteUrl(token),
+          inviterName: context.session?.user.name ?? "ReLUXURY",
+          roleTitle: data.role,
+        }),
+        kind: "staff.invite",
+        subject: "You're invited to the ReLUXURY team",
+        to: email,
+      });
+      if (!result.ok) {
+        console.error("Staff invite email failed", result.error);
       }
+    } catch (error) {
+      console.error("Staff invite email failed", error);
     }
     return { id, success: true };
   });
+
+interface StaffUpdateInput {
+  isActive?: boolean;
+  permissions?: string[];
+  role?: string;
+  title?: string | null;
+}
+
+function buildStaffUpdate(
+  data: StaffUpdateInput,
+  currentRole: string
+): {
+  nextRole: StaffRole;
+  update: Partial<typeof staffMembers.$inferInsert>;
+} {
+  const nextRole = (data.role ?? currentRole) as StaffRole;
+  const update: Partial<typeof staffMembers.$inferInsert> = {};
+  if (data.role) {
+    update.role = nextRole;
+    update.permissions = JSON.stringify(
+      (data.permissions ?? getPermissionsForRole(nextRole)).filter(
+        isValidPermission
+      )
+    );
+  } else if (data.permissions) {
+    update.permissions = JSON.stringify(
+      data.permissions.filter(isValidPermission)
+    );
+  }
+  if (data.isActive !== undefined) {
+    update.isActive = data.isActive;
+  }
+  if (data.title !== undefined) {
+    update.title = data.title;
+  }
+  return { nextRole, update };
+}
 
 export const adminUpdateStaff = createServerFn({ method: "POST" })
   .inputValidator(
@@ -150,7 +240,7 @@ export const adminUpdateStaff = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "staff.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     const member = await db.query.staffMembers.findFirst({
       where: eq(staffMembers.id, data.id),
     });
@@ -163,38 +253,27 @@ export const adminUpdateStaff = createServerFn({ method: "POST" })
     if (data.role && !isValidRole(data.role)) {
       throw new Error("Invalid role");
     }
-    const nextRole = (data.role ?? member.role) as StaffRole;
+    if (data.role && data.role !== member.role) {
+      assertCanAssignStaffRole(context.session, data.role as StaffRole);
+    }
+    const { nextRole, update } = buildStaffUpdate(data, member.role);
     const nextActive = data.isActive ?? member.isActive;
-    if (
-      member.role === "owner" &&
-      (nextRole !== "owner" || nextActive === false)
-    ) {
+    if (member.role === "owner" && (!nextActive || nextRole !== "owner")) {
       const remaining = await countActiveOwners(db, member.userId);
       if (remaining === 0) {
         throw new Error("Cannot remove the last active owner");
       }
     }
-    const update: Partial<typeof staffMembers.$inferInsert> = {};
-    if (data.role) {
-      update.role = data.role as StaffRole;
-      update.permissions = JSON.stringify(
-        data.permissions ?? getPermissionsForRole(data.role as StaffRole)
-      );
-    } else if (data.permissions) {
-      update.permissions = JSON.stringify(
-        data.permissions.filter(isValidPermission)
-      );
-    }
-    if (data.isActive !== undefined) {
-      update.isActive = data.isActive;
-    }
-    if (data.title !== undefined) {
-      update.title = data.title;
-    }
     await db
       .update(staffMembers)
       .set(update)
       .where(eq(staffMembers.id, data.id));
+    const fullAccess =
+      nextActive && (nextRole === "owner" || nextRole === "admin");
+    await setUserRole(db, member.userId, fullAccess ? "admin" : "customer");
+    if (!nextActive) {
+      await revokeUserSessions(db, member.userId);
+    }
     await auditAction({
       action: "staff.updated",
       actorUserId: context.session?.user.id,
@@ -210,7 +289,7 @@ export const adminRemoveStaff = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "staff.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     const member = await db.query.staffMembers.findFirst({
       where: eq(staffMembers.id, id),
     });
@@ -230,6 +309,8 @@ export const adminRemoveStaff = createServerFn({ method: "POST" })
       .update(staffMembers)
       .set({ isActive: false })
       .where(eq(staffMembers.id, id));
+    await setUserRole(db, member.userId, "customer");
+    await revokeUserSessions(db, member.userId);
     await auditAction({
       action: "staff.removed",
       actorUserId: context.session?.user.id,
@@ -245,28 +326,37 @@ export const adminResendInvite = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "staff.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     const invite = await db.query.staffInvitations.findFirst({
       where: eq(staffInvitations.id, id),
     });
     if (!invite || invite.status !== "pending") {
       throw new Error("Invitation not found or no longer pending");
     }
-    const apiKey = env.RESEND_API_KEY ?? "";
-    if (!apiKey) {
-      throw new Error("Email is not configured");
+    if (isValidRole(invite.role)) {
+      assertCanAssignStaffRole(context.session, invite.role);
     }
-    await sendViaResend({
-      apiKey,
+    if (new Date(invite.expiresAt).getTime() < Date.now()) {
+      await db
+        .update(staffInvitations)
+        .set({ status: "expired" })
+        .where(eq(staffInvitations.id, invite.id));
+      throw new Error("Invitation has expired");
+    }
+    const result = await sendAppEmail({
       from: EMAIL_FROM.noreply,
       html: staffInvitationHtml({
         inviteUrl: inviteUrl(invite.token),
         inviterName: context.session?.user.name ?? "ReLUXURY",
         roleTitle: invite.role,
       }),
+      kind: "staff.invite_reminder",
       subject: "Reminder: you're invited to the ReLUXURY team",
       to: invite.email,
     });
+    if (!result.ok) {
+      throw new Error("Could not send invitation email");
+    }
     return { success: true };
   });
 
@@ -275,7 +365,7 @@ export const adminRevokeInvite = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "staff.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     await db
       .update(staffInvitations)
       .set({ status: "revoked" })
@@ -296,7 +386,10 @@ export const acceptStaffInvite = createServerFn({ method: "POST" })
     if (!context.session) {
       throw new Error("Unauthorized");
     }
-    const db = createDb();
+    if (context.session.user.banned === true) {
+      throw new Error("Unauthorized");
+    }
+    const db = requireDb(createDb());
     const invite = await db.query.staffInvitations.findFirst({
       where: eq(staffInvitations.token, token),
     });
@@ -315,10 +408,30 @@ export const acceptStaffInvite = createServerFn({ method: "POST" })
     ) {
       throw new Error("This invitation was sent to a different email address");
     }
+    // Require a verified inbox so a pre-registered account cannot claim an
+    // invitation addressed to someone else.
+    if (context.session.user.emailVerified !== true) {
+      throw new Error(
+        "Verify your email address before accepting this invitation"
+      );
+    }
     const existing = await db.query.staffMembers.findFirst({
       where: eq(staffMembers.userId, context.session.user.id),
     });
-    if (!existing) {
+    if (existing?.isActive) {
+      throw new Error("You are already an active staff member");
+    }
+    if (existing) {
+      await db
+        .update(staffMembers)
+        .set({
+          invitedBy: invite.invitedBy,
+          isActive: true,
+          permissions: invite.permissions,
+          role: invite.role as StaffRole,
+        })
+        .where(eq(staffMembers.id, existing.id));
+    } else {
       await db.insert(staffMembers).values({
         id: crypto.randomUUID(),
         invitedBy: invite.invitedBy,
@@ -329,10 +442,21 @@ export const acceptStaffInvite = createServerFn({ method: "POST" })
         userId: context.session.user.id,
       });
     }
+    const fullAccess = invite.role === "owner" || invite.role === "admin";
+    await setUserRole(
+      db,
+      context.session.user.id,
+      fullAccess ? "admin" : "customer"
+    );
     await db
       .update(staffInvitations)
       .set({ status: "accepted" })
       .where(eq(staffInvitations.id, invite.id));
+    // Drop any other sessions that predate the role grant.
+    const sessionToken = (
+      context.session as unknown as { session?: { token?: string } }
+    )?.session?.token;
+    await revokeUserSessions(db, context.session.user.id, sessionToken);
     await auditAction({
       action: "staff.invite_accepted",
       actorUserId: context.session.user.id,
@@ -353,7 +477,7 @@ export const adminSetUserBanned = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "staff.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
     const target = await db.query.user.findFirst({
       where: eq(user.email, data.email.toLowerCase()),
     });
@@ -363,6 +487,24 @@ export const adminSetUserBanned = createServerFn({ method: "POST" })
     if (target.id === context.session?.user.id) {
       throw new Error("You cannot ban yourself");
     }
+    if (data.banned) {
+      const member = await db.query.staffMembers.findFirst({
+        where: eq(staffMembers.userId, target.id),
+      });
+      if (member?.isActive) {
+        if (member.role === "owner") {
+          const remaining = await countActiveOwners(db, target.id);
+          if (remaining === 0) {
+            throw new Error("Cannot ban the last active owner");
+          }
+        }
+        await db
+          .update(staffMembers)
+          .set({ isActive: false })
+          .where(eq(staffMembers.id, member.id));
+      }
+      await setUserRole(db, target.id, "customer");
+    }
     await db
       .update(user)
       .set({
@@ -371,6 +513,9 @@ export const adminSetUserBanned = createServerFn({ method: "POST" })
         banned: data.banned,
       })
       .where(eq(user.id, target.id));
+    if (data.banned) {
+      await revokeUserSessions(db, target.id);
+    }
     await auditAction({
       action: data.banned ? "user.banned" : "user.unbanned",
       actorUserId: context.session?.user.id,
@@ -562,8 +707,7 @@ async function sendShiftReminderEmail(
   }
   const name = shift.staff?.alias || shift.staff?.user?.name || "there";
   try {
-    await sendViaResend({
-      apiKey: env.RESEND_API_KEY ?? "",
+    const result = await sendAppEmail({
       from: EMAIL_FROM.noreply,
       html: shiftReminderHtml({
         business,
@@ -572,9 +716,14 @@ async function sendShiftReminderEmail(
         staffName: name,
         startAt: centralTime(shift.startAt),
       }),
+      kind: "staff.shift_reminder",
       subject: "Your ReLUXURY shift today",
       to: email,
     });
+    if (!result.ok) {
+      console.error("Shift reminder failed", result.error);
+      return false;
+    }
     return true;
   } catch (error) {
     console.error("Shift reminder failed", error);

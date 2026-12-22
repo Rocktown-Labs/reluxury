@@ -44,11 +44,9 @@ function EventDetailComponent() {
   const endDate = event.endDate ? new Date(event.endDate) : null;
   const isUpcoming = isUpcomingWorkshop(event.startDate);
 
-  let registerButtonText: string;
+  let registerButtonText = "Add to Cart to Register";
   if (isAdding) {
     registerButtonText = "Adding...";
-  } else {
-    registerButtonText = "Add to Cart to Register";
   }
 
   const handleAddToCart = async () => {
@@ -133,10 +131,10 @@ function EventDetailComponent() {
                 <span>{displayLocation}</span>
               </div>
             )}
-            {event.capacity && (
+            {Boolean(event.remaining) && (
               <div className="flex items-center gap-1.5">
                 <Users className="h-4 w-4 text-gold" />
-                <span>{event.capacity} spots available</span>
+                <span>{event.remaining} spots available</span>
               </div>
             )}
           </div>
@@ -188,10 +186,10 @@ function EventDetailComponent() {
               {isUpcoming ? (
                 <Button
                   className="w-full bg-gold text-primary-foreground hover:bg-gold-dark"
-                  disabled={isAdding}
+                  disabled={isAdding || event.remaining === 0}
                   onClick={handleAddToCart}
                 >
-                  {registerButtonText}
+                  {event.remaining === 0 ? "Sold out" : registerButtonText}
                 </Button>
               ) : (
                 <Button disabled className="w-full" variant="outline">

@@ -1,52 +1,61 @@
 import { createDb, readBusinessContact } from "@reluxury/db";
 import * as schema from "@reluxury/db/schema/auth";
 import { env } from "@reluxury/env/server";
-import { EMAIL_FROM, welcomeHtml } from "@reluxury/transactional";
+import {
+  EMAIL_FROM,
+  resetPasswordHtml,
+  verifyEmailHtml,
+  welcomeHtml,
+} from "@reluxury/transactional";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { admin } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 
+import { sendAppEmail } from "./mail";
+
 async function sendWelcomeEmail(email: string, name: string) {
-  const apiKey = env.RESEND_API_KEY;
-  if (!apiKey) {
-    return;
-  }
-  const business = await readBusinessContact(createDb());
-  await fetch("https://api.resend.com/emails", {
-    body: JSON.stringify({
+  try {
+    const business = await readBusinessContact(createDb());
+    await sendAppEmail({
       from: EMAIL_FROM.noreply,
       html: welcomeHtml({ business, name }),
+      kind: "auth.welcome",
       subject: "Welcome to ReLUXURY",
       to: email,
-    }),
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    method: "POST",
-  });
+    });
+  } catch (error) {
+    console.error("Welcome email failed", error);
+  }
 }
 
 async function sendResetPasswordEmail(email: string, url: string) {
-  const apiKey = env.RESEND_API_KEY;
-  if (!apiKey) {
-    return;
-  }
-  await fetch("https://api.resend.com/emails", {
-    body: JSON.stringify({
+  try {
+    await sendAppEmail({
       from: EMAIL_FROM.noreply,
-      html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><h1 style="font-size:22px">Reset your ReLUXURY password</h1><p>Click the link below to set a new password. It expires in 1 hour.</p><p><a href="${url}">Reset password</a></p></div>`,
+      html: resetPasswordHtml({ url }),
+      kind: "auth.password_reset",
       subject: "Reset your ReLUXURY password",
       to: email,
-    }),
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    method: "POST",
-  });
+    });
+  } catch (error) {
+    console.error("Reset password email failed", error);
+  }
+}
+
+async function sendVerificationEmail(email: string, url: string) {
+  try {
+    await sendAppEmail({
+      from: EMAIL_FROM.noreply,
+      html: verifyEmailHtml({ url }),
+      kind: "auth.verify_email",
+      subject: "Verify your ReLUXURY email",
+      to: email,
+    });
+  } catch (error) {
+    console.error("Verification email failed", error);
+  }
 }
 
 export function createAuth() {
@@ -62,12 +71,19 @@ export function createAuth() {
     }),
     emailAndPassword: {
       enabled: true,
+      // Keep customer email/password login working without forcing email
+      // verification, but make recovery revoke every existing session.
+      requireEmailVerification: false,
+      revokeSessionsOnPasswordReset: true,
       async sendResetPassword({ user, url }) {
-        try {
-          await sendResetPasswordEmail(user.email, url);
-        } catch (error) {
-          console.error("Reset password email failed", error);
-        }
+        await sendResetPasswordEmail(user.email, url);
+      },
+    },
+    emailVerification: {
+      expiresIn: 60 * 60 * 24,
+      sendOnSignUp: true,
+      async sendVerificationEmail({ user, url }) {
+        await sendVerificationEmail(user.email, url);
       },
     },
     hooks: {
@@ -77,11 +93,7 @@ export function createAuth() {
         }
         const user = c.context.newSession?.user;
         if (user) {
-          try {
-            await sendWelcomeEmail(user.email, user.name);
-          } catch (error) {
-            console.error("Welcome email failed", error);
-          }
+          await sendWelcomeEmail(user.email, user.name);
         }
       }),
     },
@@ -94,10 +106,6 @@ export function createAuth() {
     ],
     secret: env.BETTER_AUTH_SECRET,
     session: {
-      cookieCache: {
-        enabled: true,
-        maxAge: 60 * 60 * 24 * 7,
-      },
       expiresIn: 60 * 60 * 24 * 30,
       updateAge: 60 * 60 * 24 * 7,
     },
@@ -112,6 +120,7 @@ export function createAuth() {
         : undefined,
     trustedOrigins: [
       env.CORS_ORIGIN,
+      env.BETTER_AUTH_URL,
       "https://reluxury.shop",
       "https://www.reluxury.shop",
       "https://reluxury.localhost",
