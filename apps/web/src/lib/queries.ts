@@ -16,6 +16,7 @@ import {
   adminGetBusinessSetupState,
 } from "@/functions/admin";
 import { getCart } from "@/functions/cart";
+import { adminGetConnectOverview } from "@/functions/connect";
 import {
   adminGetConsignmentItem,
   adminGetConsignmentOverview,
@@ -68,6 +69,7 @@ export const adminKeys = {
   all: ["admin"] as const,
   alteration: (id: string) => [...adminKeys.all, "alteration", id] as const,
   alterations: () => [...adminKeys.all, "alterations"] as const,
+  connectOverview: () => [...adminKeys.all, "connectOverview"] as const,
   consignmentItem: (id: string) =>
     [...adminKeys.all, "consignment", "item", id] as const,
   consignmentOverview: () => [...adminKeys.all, "consignment"] as const,
@@ -307,6 +309,12 @@ export const myIntakesQueryOptions = () =>
   queryOptions({
     queryFn: () => getMyIntakes(),
     queryKey: storeKeys.myIntakes(),
+  });
+
+export const adminConnectOverviewQueryOptions = () =>
+  queryOptions({
+    queryFn: () => adminGetConnectOverview(),
+    queryKey: adminKeys.connectOverview(),
   });
 
 export const adminConsignmentOverviewQueryOptions = () =>

@@ -53,10 +53,12 @@ import {
   Tag,
   Truck,
   HandCoins,
+  Banknote,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
 
+import ConnectManagement from "@/components/admin/connect-management";
 import ConsignmentManagement from "@/components/admin/consignment-management";
 import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
@@ -168,6 +170,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   events: "workshops.manage",
   intake: "intake.manage",
   orders: "orders.manage",
+  payouts: "payouts.manage",
   products: "products.manage",
   promotions: "marketing.manage",
   schedule: "schedule.manage",
@@ -575,6 +578,11 @@ function AdminDashboard() {
       label: "Consignment",
       value: "consignment",
     },
+    {
+      icon: Banknote,
+      label: "Payouts",
+      value: "payouts",
+    },
     { icon: ShoppingCart, label: "Carts", value: "abandoned-carts" },
     { icon: Users, label: "Customers", value: "customers" },
     { icon: Megaphone, label: "Promotions", value: "promotions" },
@@ -968,6 +976,9 @@ function AdminTabContent({
           canManageSettings={canManageConsignmentSettings}
         />
       );
+    }
+    case "payouts": {
+      return <ConnectManagement />;
     }
     default: {
       return null;

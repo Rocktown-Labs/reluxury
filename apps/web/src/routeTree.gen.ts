@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as ShopRouteImport } from './routes/shop'
+import { Route as SellerRouteImport } from './routes/seller'
 import { Route as SellRouteImport } from './routes/sell'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as OwnerSetupRouteImport } from './routes/owner-setup'
@@ -43,6 +44,11 @@ const SignupRoute = SignupRouteImport.update({
 const ShopRoute = ShopRouteImport.update({
   id: '/shop',
   path: '/shop',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SellerRoute = SellerRouteImport.update({
+  id: '/seller',
+  path: '/seller',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SellRoute = SellRouteImport.update({
@@ -177,6 +183,7 @@ export interface FileRoutesByFullPath {
   '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
+  '/seller': typeof SellerRoute
   '/shop': typeof ShopRouteWithChildren
   '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
@@ -204,6 +211,7 @@ export interface FileRoutesByTo {
   '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
+  '/seller': typeof SellerRoute
   '/shop': typeof ShopRouteWithChildren
   '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
@@ -232,6 +240,7 @@ export interface FileRoutesById {
   '/owner-setup': typeof OwnerSetupRoute
   '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
+  '/seller': typeof SellerRoute
   '/shop': typeof ShopRouteWithChildren
   '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
@@ -261,6 +270,7 @@ export interface FileRouteTypes {
     | '/owner-setup'
     | '/reset-password'
     | '/sell'
+    | '/seller'
     | '/shop'
     | '/signup'
     | '/events/$slug'
@@ -288,6 +298,7 @@ export interface FileRouteTypes {
     | '/owner-setup'
     | '/reset-password'
     | '/sell'
+    | '/seller'
     | '/shop'
     | '/signup'
     | '/events/$slug'
@@ -315,6 +326,7 @@ export interface FileRouteTypes {
     | '/owner-setup'
     | '/reset-password'
     | '/sell'
+    | '/seller'
     | '/shop'
     | '/signup'
     | '/events/$slug'
@@ -343,6 +355,7 @@ export interface RootRouteChildren {
   OwnerSetupRoute: typeof OwnerSetupRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   SellRoute: typeof SellRoute
+  SellerRoute: typeof SellerRoute
   ShopRoute: typeof ShopRouteWithChildren
   SignupRoute: typeof SignupRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -364,6 +377,13 @@ declare module '@tanstack/react-router' {
       path: '/shop'
       fullPath: '/shop'
       preLoaderRoute: typeof ShopRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/seller': {
+      id: '/seller'
+      path: '/seller'
+      fullPath: '/seller'
+      preLoaderRoute: typeof SellerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sell': {
@@ -583,6 +603,7 @@ const rootRouteChildren: RootRouteChildren = {
   OwnerSetupRoute: OwnerSetupRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   SellRoute: SellRoute,
+  SellerRoute: SellerRoute,
   ShopRoute: ShopRouteWithChildren,
   SignupRoute: SignupRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

@@ -5,6 +5,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { and, eq, lt } from "drizzle-orm";
 import { z } from "zod";
 
+import { applyRefundToSellerPayouts } from "@/lib/connect";
 import { requireDb } from "@/lib/db";
 import {
   claimOrderRefund,
@@ -360,6 +361,9 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
     }
     if (order.paymentStatus === "refunded") {
       await reconcilePendingClaimsForRefundedOrder(db, order);
+      // Heal seller payout adjustments if a prior refund attempt committed the
+      // refund ledger but failed while updating the payout ledger.
+      await applyRefundToSellerPayouts(db, order.id);
       const current = await db.query.orders.findFirst({
         where: eq(orders.id, order.id),
       });
@@ -387,6 +391,7 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
       throw new Error("Order not found");
     }
     if (order.paymentStatus === "refunded") {
+      await applyRefundToSellerPayouts(db, order.id);
       return summarizeOrder(order);
     }
 
@@ -396,6 +401,7 @@ export const adminRefundOrder = createServerFn({ method: "POST" })
       refundKey: data.refundKey,
     });
     if (claim.status === "succeeded") {
+      await applyRefundToSellerPayouts(db, order.id);
       const current = await db.query.orders.findFirst({
         where: eq(orders.id, order.id),
       });

@@ -2,6 +2,7 @@ export const STAFF_PERMISSIONS = [
   "dashboard.view",
   "products.manage",
   "orders.manage",
+  "payouts.manage",
   "workshops.manage",
   "alterations.manage",
   "marketing.manage",
@@ -91,7 +92,9 @@ export function parseStaffPermissions(value: unknown): StaffPermission[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-    return parsed.filter((entry): entry is StaffPermission => isValidPermission(entry as string));
+    return parsed.filter((entry): entry is StaffPermission =>
+      isValidPermission(entry as string)
+    );
   } catch {
     return [];
   }
