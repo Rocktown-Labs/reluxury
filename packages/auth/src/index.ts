@@ -9,6 +9,10 @@ import { tanstackStartCookies } from "better-auth/tanstack-start";
 
 import type { AuthDb } from "./otp";
 import { ensureConfiguredOwnerAccess, passwordlessOtp } from "./otp";
+import {
+  betterAuthStripePlugin,
+  provisionStripeCustomerSafely,
+} from "./stripe";
 
 export function createAuth() {
   const db = createDb() as AuthDb;
@@ -59,6 +63,11 @@ export function createAuth() {
               error instanceof Error ? error.message : "unknown error"
             );
           }
+          await provisionStripeCustomerSafely(db, {
+            email: user.email,
+            id: user.id,
+            name: user.name ?? null,
+          });
         }
       }),
     },
@@ -69,6 +78,9 @@ export function createAuth() {
         defaultRole: "customer",
       }),
       passwordlessOtp(),
+      betterAuthStripePlugin({
+        stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET ?? "",
+      }),
     ],
     secret: env.BETTER_AUTH_SECRET,
     session: {

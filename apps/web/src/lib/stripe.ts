@@ -242,7 +242,8 @@ async function stripeRequest<T>(
 
 export async function createStripeCheckoutSession(input: {
   appUrl: string;
-  customerEmail: string;
+  customerEmail?: string;
+  customerId?: string | null;
   expiresAtSeconds?: number;
   idempotencyKey: string;
   lineItems: StripeCheckoutLineItem[];
@@ -251,12 +252,21 @@ export async function createStripeCheckoutSession(input: {
   orderNumber: string;
 }): Promise<StripeCheckoutSession> {
   const baseUrl = input.appUrl.replace(/\/+$/, "");
+  const customer = input.customerId?.trim() || null;
+  const customerEmail = input.customerEmail?.trim() || null;
+  if (!customer && !customerEmail) {
+    throw new Error("Stripe Checkout requires a customer or email");
+  }
+  // Stripe rejects requests that set both `customer` and `customer_email`.
+  // Signed-in shoppers use the trusted Stripe customer stored on their user
+  // row; guest checkout keeps passing the email entered at checkout.
   const form = toStripeForm({
     cancel_url: `${baseUrl}/checkout?canceled=1&orderId=${encodeURIComponent(
       input.orderId
     )}`,
     client_reference_id: input.orderId,
-    customer_email: input.customerEmail,
+    customer: customer ?? undefined,
+    customer_email: customer ? undefined : (customerEmail ?? undefined),
     expires_at:
       input.expiresAtSeconds === undefined
         ? undefined

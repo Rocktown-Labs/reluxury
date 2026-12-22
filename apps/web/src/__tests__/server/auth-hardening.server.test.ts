@@ -1604,6 +1604,160 @@ describe("passwordless email OTP signup and sign-in", () => {
       user: { role: "customer", staffRole: null },
     });
   });
+
+  it("provisions a Stripe customer on OTP verify once per account", async () => {
+    const originalFetch = globalThis.fetch;
+    const previousStripeKey = hoisted.env.STRIPE_SECRET_KEY;
+    const previousStripeMode = hoisted.env.STRIPE_MODE;
+    hoisted.env.STRIPE_SECRET_KEY = "sk_test_reluxury_auth_unit";
+    hoisted.env.STRIPE_MODE = "test";
+    const stripeCustomers = new Map<string, { id: string }>();
+    const idempotentCustomers = new Map<string, string>();
+    const stripeCalls: {
+      body: string;
+      headers: Record<string, string>;
+      method: string;
+      path: string;
+    }[] = [];
+    let sequence = 0;
+    globalThis.fetch = vi.fn(
+      // oxlint-disable-next-line eslint/complexity -- test mock routes the Stripe customer and webhook endpoints
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.startsWith("https://api.stripe.com/v1")) {
+          throw new Error(`Unexpected fetch: ${url}`);
+        }
+        const parsed = new URL(url);
+        const method = init?.method ?? "GET";
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const rawBody = init?.body ? String(init.body) : "";
+        stripeCalls.push({
+          body: rawBody,
+          headers,
+          method,
+          path: parsed.pathname,
+        });
+        if (method === "GET" && parsed.pathname === "/v1/customers/search") {
+          const query = parsed.searchParams.get("query") ?? "";
+          const userId = /metadata\["userId"\]:\s*"([^"]+)"/.exec(query)?.[1];
+          const found = [...stripeCustomers.values()].filter(
+            (customer) => userId && customer.id === `cus_${userId}`
+          );
+          return Response.json({ data: found });
+        }
+        if (method === "POST" && parsed.pathname === "/v1/customers") {
+          const body = new URLSearchParams(rawBody);
+          const idempotencyKey = headers["Idempotency-Key"];
+          const existingId = idempotencyKey
+            ? idempotentCustomers.get(idempotencyKey)
+            : undefined;
+          if (existingId) {
+            return Response.json({ id: existingId });
+          }
+          sequence += 1;
+          const id = `cus_auth_${sequence}`;
+          stripeCustomers.set(id, { id });
+          if (idempotencyKey) {
+            idempotentCustomers.set(idempotencyKey, id);
+          }
+          return Response.json({
+            email: body.get("email"),
+            id,
+            metadata: {
+              customerType: body.get("metadata[customerType]"),
+              userId: body.get("metadata[userId]"),
+            },
+          });
+        }
+        const retrieveMatch = /^\/v1\/customers\/([^/]+)$/.exec(
+          parsed.pathname
+        );
+        if (method === "GET" && retrieveMatch?.[1]) {
+          const customer = stripeCustomers.get(retrieveMatch[1]);
+          if (!customer) {
+            return Response.json(
+              { error: { message: "missing" } },
+              { status: 404 }
+            );
+          }
+          return Response.json(customer);
+        }
+        throw new Error(`Unhandled Stripe request: ${method} ${url}`);
+      }
+    ) as unknown as typeof fetch;
+    try {
+      const existingEmail = "existing-stripe@example.invalid";
+      await seedUser({ email: existingEmail, id: "existing-stripe-user" });
+      await requestOtp(existingEmail);
+      const existingCode = await latestOtpCode(existingEmail);
+      const existingLogin = await verifyOtp(existingEmail, existingCode);
+      expect(existingLogin.status).toBe(200);
+      expect(
+        await queryAll(
+          "select stripe_customer_id from user where id='existing-stripe-user'"
+        )
+      ).toEqual([{ stripe_customer_id: "cus_auth_1" }]);
+      const createCalls = () =>
+        stripeCalls.filter(
+          (stripeCall) =>
+            stripeCall.method === "POST" && stripeCall.path === "/v1/customers"
+        );
+      expect(createCalls()).toHaveLength(1);
+      const createBody = new URLSearchParams(createCalls()[0]?.body ?? "");
+      expect(createBody.get("metadata[userId]")).toBe("existing-stripe-user");
+      expect(createBody.get("metadata[customerType]")).toBe("user");
+      expect(createCalls()[0]?.headers["Idempotency-Key"]).toBe(
+        "reluxury-stripe-customer-existing-stripe-user"
+      );
+
+      // Returning sign-in trusts and reuses the stored customer.
+      await clearCooldowns();
+      await requestOtp(existingEmail);
+      const returnCode = await latestOtpCode(existingEmail);
+      const returnLogin = await verifyOtp(existingEmail, returnCode);
+      expect(returnLogin.status).toBe(200);
+      expect(createCalls()).toHaveLength(1);
+
+      // A brand-new OTP signup is provisioned exactly once as well.
+      const newEmail = "new-stripe@example.invalid";
+      await requestOtp(newEmail);
+      const newCode = await latestOtpCode(newEmail);
+      const newLogin = await verifyOtp(newEmail, newCode);
+      expect(newLogin.status).toBe(200);
+      expect(
+        await queryAll(
+          "select stripe_customer_id from user where email=?",
+          newEmail
+        )
+      ).toEqual([{ stripe_customer_id: "cus_auth_2" }]);
+      const newUserCreates = createCalls().filter((stripeCall) =>
+        stripeCall.body.includes("new-stripe%40example.invalid")
+      );
+      expect(newUserCreates.length).toBeGreaterThanOrEqual(1);
+      expect(
+        new Set(
+          newUserCreates.map(
+            (stripeCall) => stripeCall.headers["Idempotency-Key"]
+          )
+        ).size
+      ).toBe(1);
+      // The plugin hook and the verify hook can both attempt provisioning;
+      // Stripe idempotency keeps this to one customer per account.
+      expect(stripeCustomers.size).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+      if (previousStripeKey === undefined) {
+        delete hoisted.env.STRIPE_SECRET_KEY;
+      } else {
+        hoisted.env.STRIPE_SECRET_KEY = previousStripeKey;
+      }
+      if (previousStripeMode === undefined) {
+        delete hoisted.env.STRIPE_MODE;
+      } else {
+        hoisted.env.STRIPE_MODE = previousStripeMode;
+      }
+    }
+  });
 });
 
 describe("payment notification outbox dispatch", () => {

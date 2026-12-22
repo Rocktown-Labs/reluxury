@@ -1,3 +1,5 @@
+import type { AuthDb } from "@reluxury/auth/otp";
+import { resolveStripeCustomerForCheckout } from "@reluxury/auth/stripe";
 /* oxlint-disable complexity */
 import { createDb } from "@reluxury/db";
 import {
@@ -266,9 +268,16 @@ async function startCheckoutSessionForOrder(
   const expiresAtSeconds = Math.floor(
     Math.max(storedExpiryMs, Date.now() + STRIPE_CHECKOUT_TTL_MS) / 1000
   );
+  const stripeCustomerId = input.userId
+    ? await resolveStripeCustomerForCheckout(
+        db as unknown as AuthDb,
+        input.userId
+      )
+    : null;
   const session = await createStripeCheckoutSession({
     appUrl: getStripeAppUrl(),
     customerEmail: order.email,
+    customerId: stripeCustomerId,
     expiresAtSeconds,
     idempotencyKey: `checkout-session:${order.id}:${expiresAtSeconds}`,
     lineItems: buildStripeCheckoutLineItems({
