@@ -1,4 +1,4 @@
-const privateHeaders = { "Cache-Control": "private, no-store" };
+export const privateHeaders = { "Cache-Control": "private, no-store" };
 
 /** The part of an R2 object body that the clip response needs. */
 export interface ClipObject {
@@ -22,10 +22,15 @@ export function clipResponse(options: {
   };
   const { range } = clip;
   if (rangeRequested && range) {
+    // A suffix longer than the object means the whole object (RFC 9110).
     const offset =
-      "suffix" in range ? clip.size - range.suffix : (range.offset ?? 0);
+      "suffix" in range
+        ? Math.max(0, clip.size - range.suffix)
+        : Math.min(range.offset ?? 0, clip.size);
     const length =
-      "suffix" in range ? range.suffix : (range.length ?? clip.size - offset);
+      "suffix" in range
+        ? Math.min(range.suffix, clip.size)
+        : Math.min(range.length ?? clip.size - offset, clip.size - offset);
     return new Response(clip.body, {
       headers: {
         ...headers,

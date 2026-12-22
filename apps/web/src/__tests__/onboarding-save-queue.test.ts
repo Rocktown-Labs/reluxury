@@ -11,15 +11,15 @@ type Step = "profile" | "taxes" | "inventory";
 
 interface Request {
   step: Step;
-  patch: Patch;
+  patch: Partial<Patch>;
   resolve: () => void;
 }
 
 /** A fake server: each request stays open until the test resolves it. */
 function fakeServer() {
-  const stored = new Map<Step, Patch>();
+  const stored = new Map<Step, Partial<Patch>>();
   const open: Request[] = [];
-  const save = (step: Step, patch: Patch) =>
+  const save = (step: Step, patch: Partial<Patch>) =>
     // eslint-disable-next-line promise/avoid-new -- a deferred write the test resolves later
     new Promise<void>((resolve) => {
       open.push({
@@ -61,7 +61,7 @@ function mulberry32(seed: number) {
 async function runInterleaving(
   seed: number,
   build: (
-    save: (s: Step, p: Patch) => Promise<unknown>
+    save: (s: Step, p: Partial<Patch>) => Promise<unknown>
   ) => SaveQueue<Step, Patch>
 ): Promise<string | null> {
   const random = mulberry32(seed);
@@ -163,7 +163,7 @@ describe("onboarding save queue", () => {
   });
 
   it("keeps the change queued after a failed write so a retry saves it", async () => {
-    const attempts: Patch[] = [];
+    const attempts: Partial<Patch>[] = [];
     let fail = true;
     const queue = createSaveQueue<Step, Patch>(async (_step, patch) => {
       attempts.push(patch);

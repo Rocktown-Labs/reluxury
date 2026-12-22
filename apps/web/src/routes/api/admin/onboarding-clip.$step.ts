@@ -1,12 +1,10 @@
 import { env } from "@reluxury/env/server";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { clipResponse } from "@/lib/onboarding-clip-response";
+import { clipResponse, privateHeaders } from "@/lib/onboarding-clip-response";
 import { onboardingClips } from "@/lib/onboarding-clips";
 import { isFullAccess } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
-
-const privateHeaders = { "Cache-Control": "private, no-store" };
 
 export const Route = createFileRoute("/api/admin/onboarding-clip/$step")({
   server: {

@@ -8,7 +8,7 @@ interface Patch {
   seq: number;
 }
 type Step = "inventory" | "profile";
-type Save = (step: Step, patch: Patch) => Promise<unknown>;
+type Save = (step: Step, patch: Partial<Patch>) => Promise<unknown>;
 
 /**
  * Verbatim shape of the sync loop in master's OwnerChecklist
@@ -53,8 +53,8 @@ function masterSyncLoop(save: Save): SaveQueue<Step, Patch> {
 
 /** Server that keeps each write open until the test resolves it. */
 function openServer() {
-  const stored = new Map<Step, Patch>();
-  const open: { step: Step; patch: Patch; done: () => void }[] = [];
+  const stored = new Map<Step, Partial<Patch>>();
+  const open: { step: Step; patch: Partial<Patch>; done: () => void }[] = [];
   const save: Save = (step, patch) =>
     // The test resolves this write when it decides, so the promise is held open.
     // eslint-disable-next-line promise/avoid-new
