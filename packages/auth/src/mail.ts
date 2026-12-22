@@ -7,6 +7,7 @@ export type MailTransport = "capture" | "cloudflare";
 
 interface RuntimeMailEnv {
   ADMIN_EMAILS?: string;
+  APP_ENV?: string;
   EMAIL?: {
     send: (message: {
       from: { email: string; name?: string } | string;
@@ -63,17 +64,17 @@ export function getMailTransportMode(
   return "capture";
 }
 
-export function isProductionMailRuntime(
+export function isProductionRuntime(
   runtime: RuntimeMailEnv = runtimeEnv()
 ): boolean {
-  return runtime.MAIL_MODE === "cloudflare";
+  return runtime.APP_ENV?.trim().toLowerCase() === "production";
 }
 
 export function isMailDeliveryConfigured(
   runtime: RuntimeMailEnv = runtimeEnv()
 ): boolean {
   return (
-    !isProductionMailRuntime(runtime) ||
+    !isProductionRuntime(runtime) ||
     getMailTransportMode(runtime) === "cloudflare"
   );
 }
@@ -110,9 +111,10 @@ export interface AppEmailResult {
 /**
  * Single application mail transport.
  *
- * Production (`MAIL_MODE=cloudflare` with the `EMAIL` binding) sends through
- * Cloudflare Email Service. Every other environment (preview, local, tests)
- * captures messages in `mail_captures` and never makes an external request.
+ * Production (`APP_ENV=production` with `MAIL_MODE=cloudflare` and the `EMAIL`
+ * binding) sends through Cloudflare Email Service. Every other environment
+ * (preview, local, tests) captures messages in `mail_captures` and never makes
+ * an external request.
  */
 export async function sendAppEmail(
   input: AppEmailInput
@@ -120,10 +122,15 @@ export async function sendAppEmail(
   const runtime = runtimeEnv();
   const transport = getMailTransportMode(runtime);
 
-  if (runtime.MAIL_MODE === "cloudflare" && transport !== "cloudflare") {
-    // Explicit production mail intent with a missing binding must not silently
-    // capture sign-in codes where nobody will read them.
-    console.error("MAIL_MODE=cloudflare but the EMAIL binding is unavailable");
+  if (
+    (isProductionRuntime(runtime) || runtime.MAIL_MODE === "cloudflare") &&
+    transport !== "cloudflare"
+  ) {
+    // Production mail (or explicit cloudflare intent) with a missing binding
+    // must not silently capture sign-in codes where nobody will read them.
+    console.error(
+      "Production mail transport is unavailable (check EMAIL binding and MAIL_MODE)"
+    );
     return {
       error: "Email transport unavailable",
       ok: false,

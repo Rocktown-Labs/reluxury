@@ -716,13 +716,18 @@ describe("Checkout customer selection", () => {
     expect(sessionCalls[1]?.body?.get("customer_email")).toBe(
       "buyer@example.invalid"
     );
+    // Stripe rejects replaying an idempotency key with different parameters,
+    // so the email-only fallback must use a distinct key.
+    expect(sessionCalls[1]?.headers["Idempotency-Key"]).toBe(
+      `${sessionCalls[0]?.headers["Idempotency-Key"]}:no-customer`
+    );
     expect(
       stripeCalls.filter((stripeCall) => stripeCall.path === "/customers")
     ).toHaveLength(0);
 
     // The next signed-in checkout provisions a fresh customer and stores it.
     await run(
-      "insert into cart_items(id,user_id,product_id,quantity,size,created_at,updated_at) values('cart-coat-2','buyer','coat',1,null,1,1)"
+      "insert into cart_items(id,user_id,product_id,quantity,size,created_at,updated_at) values('cart-coat-2','buyer','coat',1,'M',1,1)"
     );
     const second = (await Reflect.apply(createOrder, null, [
       {

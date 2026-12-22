@@ -27,6 +27,7 @@ import {
   vi,
 } from "vitest";
 
+import { addToCart, mergeGuestCartIntoUserCart } from "@/functions/cart";
 import { getOnboarding, saveOnboardingStep } from "@/functions/onboarding";
 import type { Onboarding } from "@/functions/onboarding";
 import {
@@ -45,6 +46,8 @@ const hoisted = vi.hoisted(() => ({
   emailSend: vi.fn(),
   env: {
     ADMIN_EMAILS: "owner-inbox@example.invalid",
+    APP_DOMAIN: "reluxury.shop",
+    APP_ENV: "development",
     BETTER_AUTH_SECRET: "test-secret-for-passwordless-otp-1234567890",
     BETTER_AUTH_URL: "https://pr-18.reluxury.shop",
     CORS_ORIGIN: "https://pr-18.reluxury.shop",
@@ -356,10 +359,14 @@ afterAll(async () => {
 
 beforeEach(async () => {
   hoisted.emailSend.mockReset();
+  hoisted.env.APP_DOMAIN = "reluxury.shop";
+  hoisted.env.APP_ENV = "development";
   hoisted.env.MAIL_MODE = "capture";
   hoisted.env.ADMIN_EMAILS = "owner-inbox@example.invalid";
   delete hoisted.env.EMAIL;
   for (const table of [
+    "cart_merges",
+    "cart_items",
     "email_otp_codes",
     "email_otp_rate_limits",
     "audit_log",
@@ -1435,16 +1442,58 @@ describe("passwordless email OTP signup and sign-in", () => {
     }
   });
 
-  it("fails closed in production mail mode when the Turnstile secret is missing", async () => {
-    hoisted.env.MAIL_MODE = "cloudflare";
+  it("fails closed in production when the Turnstile secret is missing", async () => {
+    hoisted.env.APP_ENV = "production";
+    hoisted.env.MAIL_MODE = "capture";
     delete hoisted.env.TURNSTILE_SECRET_KEY;
     const result = await requestOtp("captcha-prod@example.invalid");
     expect(result.status).toBe(400);
     expect(result.body?.code).toBe("CAPTCHA_FAILED");
   });
 
+  it("allows Turnstile hostnames from the configured app domain only", async () => {
+    const originalFetch = globalThis.fetch;
+    hoisted.env.APP_ENV = "production";
+    hoisted.env.MAIL_MODE = "cloudflare";
+    hoisted.env.EMAIL = { send: hoisted.emailSend };
+    hoisted.emailSend.mockResolvedValue({ messageId: "cf-domain" });
+    hoisted.env.APP_DOMAIN = "shop.example.test";
+    hoisted.env.BETTER_AUTH_URL = "https://www.shop.example.test";
+    hoisted.env.CORS_ORIGIN = "https://www.shop.example.test";
+    hoisted.env.TURNSTILE_SECRET_KEY = "turnstile-test-secret";
+    let hostname = "www.shop.example.test";
+    globalThis.fetch = vi.fn(async () => ({
+      json: async () => ({ action: "login", hostname, success: true }),
+      ok: true,
+    })) as unknown as typeof fetch;
+    try {
+      const accepted = await requestOtp(
+        "domain-ok@example.invalid",
+        "198.51.100.20",
+        "valid-token"
+      );
+      expect(accepted.status).toBe(200);
+
+      hostname = "reluxury.shop";
+      const rejected = await requestOtp(
+        "domain-bad@example.invalid",
+        "198.51.100.21",
+        "valid-token"
+      );
+      expect(rejected.status).toBe(400);
+      expect(rejected.body?.code).toBe("CAPTCHA_FAILED");
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete hoisted.env.EMAIL;
+      delete hoisted.env.TURNSTILE_SECRET_KEY;
+      hoisted.env.BETTER_AUTH_URL = "https://pr-18.reluxury.shop";
+      hoisted.env.CORS_ORIGIN = "https://pr-18.reluxury.shop";
+    }
+  });
+
   it("returns a retryable error without consuming OTP state when production mail is unconfigured", async () => {
     const originalFetch = globalThis.fetch;
+    hoisted.env.APP_ENV = "production";
     hoisted.env.MAIL_MODE = "cloudflare";
     hoisted.env.TURNSTILE_SECRET_KEY = "turnstile-test-secret";
     delete hoisted.env.EMAIL;
@@ -1886,5 +1935,116 @@ describe("private owner onboarding", () => {
         data: { patch: { confirmed: false }, step: "profile" },
       })
     ).rejects.toThrow("Forbidden");
+  });
+});
+
+describe("idempotent guest cart merge", () => {
+  it("applies a merge token once and rolls back replays atomically", async () => {
+    await run(
+      "insert into products(id,title,slug,price,quantity,is_active,created_at,updated_at) values('merge-coat','Merge Coat','merge-coat',100,5,1,1,1) on conflict do nothing"
+    );
+    const context = sessionContext(ownerUser, { staff: ownerStaff });
+    const mergeToken = crypto.randomUUID();
+
+    const first = (await call(mergeGuestCartIntoUserCart, {
+      context,
+      data: {
+        items: [{ productId: "merge-coat", quantity: 2, size: null }],
+        mergeToken,
+      },
+    })) as { duplicate?: boolean; success: boolean };
+    expect(first).toEqual({ success: true });
+    expect(
+      await queryAll(
+        "select product_id, quantity, size from cart_items where user_id=?",
+        ownerUser.id
+      )
+    ).toEqual([{ product_id: "merge-coat", quantity: 2, size: null }]);
+
+    const replay = (await call(mergeGuestCartIntoUserCart, {
+      context,
+      data: {
+        items: [{ productId: "merge-coat", quantity: 2, size: null }],
+        mergeToken,
+      },
+    })) as { duplicate?: boolean; success: boolean };
+    expect(replay).toEqual({ duplicate: true, success: true });
+    expect(
+      await queryAll(
+        "select quantity from cart_items where user_id=?",
+        ownerUser.id
+      )
+    ).toEqual([{ quantity: 2 }]);
+    expect(
+      await queryAll(
+        "select merge_token from cart_merges where user_id=?",
+        ownerUser.id
+      )
+    ).toEqual([{ merge_token: mergeToken }]);
+
+    // A fresh snapshot (for example after the shopper edits the guest cart)
+    // uses a new token and merges normally.
+    await call(mergeGuestCartIntoUserCart, {
+      context,
+      data: {
+        items: [{ productId: "merge-coat", quantity: 1, size: null }],
+        mergeToken: crypto.randomUUID(),
+      },
+    });
+    expect(
+      await queryAll(
+        "select quantity from cart_items where user_id=?",
+        ownerUser.id
+      )
+    ).toEqual([{ quantity: 3 }]);
+  });
+
+  it("upserts cart variants and collapses duplicate snapshot entries", async () => {
+    await run(
+      "insert into products(id,title,slug,price,quantity,is_active,created_at,updated_at) values('merge-bag','Merge Bag','merge-bag',100,5,1,1,1) on conflict do nothing"
+    );
+    const context = sessionContext(ownerUser, { staff: ownerStaff });
+
+    await call(addToCart, {
+      context,
+      data: { productId: "merge-bag", quantity: 1, size: "M" },
+    });
+    await call(addToCart, {
+      context,
+      data: { productId: "merge-bag", quantity: 2, size: "M" },
+    });
+    await call(addToCart, {
+      context,
+      data: { productId: "merge-bag", quantity: 1, size: null },
+    });
+    expect(
+      await queryAll(
+        "select quantity, size from cart_items where user_id=? and product_id='merge-bag' order by coalesce(size, '')",
+        ownerUser.id
+      )
+    ).toEqual([
+      { quantity: 1, size: null },
+      { quantity: 3, size: "M" },
+    ]);
+
+    await call(mergeGuestCartIntoUserCart, {
+      context,
+      data: {
+        items: [
+          { productId: "merge-bag", quantity: 2, size: "M" },
+          { productId: "merge-bag", quantity: 1, size: "M" },
+        ],
+        mergeToken: crypto.randomUUID(),
+      },
+    });
+    expect(
+      await queryAll(
+        "select quantity, size from cart_items where user_id=? and product_id='merge-bag' order by coalesce(size, '')",
+        ownerUser.id
+      )
+    ).toEqual([
+      { quantity: 1, size: null },
+      { quantity: 6, size: "M" },
+    ]);
   });
 });

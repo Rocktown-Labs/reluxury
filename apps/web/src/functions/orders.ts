@@ -40,6 +40,7 @@ import {
   isStripeConfigured,
   StripeRequestError,
 } from "@/lib/stripe";
+import type { StripeCheckoutSession } from "@/lib/stripe";
 import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 import { authMiddleware } from "@/middleware/auth";
 
@@ -276,9 +277,7 @@ async function startCheckoutSessionForOrder(
   // union type its adapter accepts so the shared helpers can take either.
   const authDb = db as unknown as AuthDb;
   const stripeCustomerId = input.userId
-    ? await resolveStripeCustomerForCheckout(authDb, input.userId).catch(
-        () => null
-      )
+    ? await resolveStripeCustomerForCheckout(authDb, input.userId)
     : null;
   const sessionInput = (customerId: string | null) => ({
     appUrl: getStripeAppUrl(),
@@ -301,7 +300,7 @@ async function startCheckoutSessionForOrder(
     orderId: order.id,
     orderNumber: order.orderNumber,
   });
-  let session;
+  let session: StripeCheckoutSession;
   try {
     session = await createStripeCheckoutSession(sessionInput(stripeCustomerId));
   } catch (error) {
@@ -319,7 +318,13 @@ async function startCheckoutSessionForOrder(
     // (for example after a test-mode reset). Forget it and retry once with the
     // checkout email so a stale link never blocks a shopper.
     await clearStripeCustomerForUser(authDb, input.userId, stripeCustomerId);
-    session = await createStripeCheckoutSession(sessionInput(null));
+    const retryInput = sessionInput(null);
+    // Stripe caches one response per idempotency key and rejects a replay
+    // with different parameters, so the email-only fallback needs its own key.
+    session = await createStripeCheckoutSession({
+      ...retryInput,
+      idempotencyKey: `${retryInput.idempotencyKey}:no-customer`,
+    });
   }
   if (!session.url) {
     throw new Error("Stripe Checkout did not return a payment URL");

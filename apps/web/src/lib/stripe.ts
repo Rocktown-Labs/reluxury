@@ -1,7 +1,19 @@
+import {
+  hmacSha256Hex,
+  isStripeLiveKey,
+  isStripeTestKey,
+  STRIPE_API_BASE,
+} from "@reluxury/auth/stripe-primitives";
 import { env } from "@reluxury/env/server";
 
-export const STRIPE_API_BASE = "https://api.stripe.com/v1";
-export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
+export {
+  hmacSha256Hex,
+  isStripeLiveKey,
+  isStripeTestKey,
+  STRIPE_API_BASE,
+  STRIPE_WEBHOOK_TOLERANCE_SECONDS,
+  verifyStripeWebhookSignature,
+} from "@reluxury/auth/stripe-primitives";
 
 export interface StripeCheckoutSession {
   amount_total: number | null;
@@ -53,14 +65,6 @@ export function getStripeAppUrl(): string {
     }
   }
   return "http://localhost:3000";
-}
-
-export function isStripeTestKey(key: string): boolean {
-  return key.startsWith("sk_test_") || key.startsWith("rk_test_");
-}
-
-export function isStripeLiveKey(key: string): boolean {
-  return key.startsWith("sk_live_") || key.startsWith("rk_live_");
 }
 
 /**
@@ -367,85 +371,6 @@ export async function expireStripeCheckoutSession(
   return stripeRequest<StripeCheckoutSession>(
     `/checkout/sessions/${encodeURIComponent(sessionId)}/expire`,
     { body: new URLSearchParams() }
-  );
-}
-
-function hexFromBytes(bytes: Uint8Array): string {
-  let result = "";
-  for (const byte of bytes) {
-    result += byte.toString(16).padStart(2, "0");
-  }
-  return result;
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) {
-    return false;
-  }
-  let diff = 0;
-  for (let index = 0; index < a.length; index += 1) {
-    const left = a.codePointAt(index) ?? 0;
-    const right = b.codePointAt(index) ?? 0;
-    diff += Math.abs(left - right);
-  }
-  return diff === 0;
-}
-
-export async function hmacSha256Hex(
-  secret: string,
-  payload: string
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret) as BufferSource,
-    { hash: "SHA-256", name: "HMAC" },
-    false,
-    ["sign"]
-  );
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    encoder.encode(payload) as BufferSource
-  );
-  return hexFromBytes(new Uint8Array(signature));
-}
-
-export async function verifyStripeWebhookSignature(input: {
-  header: string | null;
-  nowMs?: number;
-  payload: string;
-  secret: string;
-  toleranceSeconds?: number;
-}): Promise<boolean> {
-  if (!input.secret || !input.header) {
-    return false;
-  }
-  const parts = input.header.split(",").map((part) => part.trim());
-  let timestamp = Number.NaN;
-  const signatures: string[] = [];
-  for (const part of parts) {
-    const [key, value] = part.split("=");
-    if (key === "t") {
-      timestamp = Number(value);
-    } else if (key === "v1" && value) {
-      signatures.push(value);
-    }
-  }
-  if (!Number.isInteger(timestamp) || signatures.length === 0) {
-    return false;
-  }
-  const nowSeconds = Math.floor((input.nowMs ?? Date.now()) / 1000);
-  const tolerance = input.toleranceSeconds ?? STRIPE_WEBHOOK_TOLERANCE_SECONDS;
-  if (Math.abs(nowSeconds - timestamp) > tolerance) {
-    return false;
-  }
-  const expected = await hmacSha256Hex(
-    input.secret,
-    `${timestamp}.${input.payload}`
-  );
-  return signatures.some((signature) =>
-    timingSafeEqualHex(signature, expected)
   );
 }
 

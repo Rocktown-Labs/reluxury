@@ -17,8 +17,10 @@ import {
 } from "@reluxury/transactional";
 import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 
 import { auditAction } from "@/lib/audit";
+import { runBatch } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import {
   listStripeRefunds,
@@ -345,20 +347,7 @@ export async function captureRefundNotifications(
   });
 }
 
-type BatchStatement = unknown;
-
-async function runBatch(
-  db: AppDb,
-  statements: BatchStatement[]
-): Promise<unknown[]> {
-  if (statements.length === 0) {
-    return [];
-  }
-  const batchDb = db as unknown as {
-    batch: (items: BatchStatement[]) => Promise<unknown[]>;
-  };
-  return (await batchDb.batch(statements)) ?? [];
-}
+type BatchStatement = BatchItem<"sqlite">;
 
 async function buildReservationRestoreStatements(
   db: AppDb,
