@@ -7,6 +7,7 @@ import {
 } from "@reluxury/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
+import { parseRequirementsList } from "./connect-shared";
 import { previewConsignmentSplit } from "./consignment";
 import type { AppDb } from "./db";
 import type { StripeConnectAccount, StripeTransfer } from "./stripe";
@@ -23,19 +24,7 @@ export function normalizeSellerEmail(
   return normalized.length > 0 ? normalized : null;
 }
 
-export function parseRequirementsDue(raw: string | null | undefined): string[] {
-  if (!raw) {
-    return [];
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
+export { parseRequirementsList as parseRequirementsDue } from "./connect-shared";
 
 export interface StripeAccountState {
   chargesEnabled: boolean;
@@ -48,8 +37,10 @@ export interface StripeAccountState {
 
 /**
  * Map a Stripe connected-account payload onto our onboarding state. Transfers
- * and payouts are only considered ready once Stripe reports payouts enabled,
- * details submitted, no currently/past due requirements and no disabled reason.
+ * are only considered ready once Stripe reports payouts enabled, details
+ * submitted, no currently/past due requirements and no disabled reason.
+ * Seller accounts request the transfers capability only, so `charges_enabled`
+ * is tracked for display but does not gate payouts.
  */
 export function mapStripeAccountState(
   account: StripeConnectAccount
@@ -70,12 +61,11 @@ export function mapStripeAccountState(
     onboardingStatus = "disabled";
   } else if (
     payoutsEnabled &&
-    chargesEnabled &&
     detailsSubmitted &&
     requirementsDue.length === 0
   ) {
     onboardingStatus = "enabled";
-  } else if (detailsSubmitted || disabledReason) {
+  } else if (detailsSubmitted) {
     onboardingStatus = "restricted";
   }
   return {
@@ -106,10 +96,9 @@ export function sellerPayoutsReady(
   }
   return (
     seller.payoutsEnabled &&
-    seller.chargesEnabled &&
     seller.detailsSubmitted &&
     !seller.disabledReason &&
-    parseRequirementsDue(seller.requirementsDue).length === 0
+    parseRequirementsList(seller.requirementsDue).length === 0
   );
 }
 
@@ -123,11 +112,11 @@ function blockedReasonForSeller(seller: ConnectSellerRow | null): string {
   if (seller.onboardingStatus === "pending") {
     return "Seller onboarding incomplete";
   }
-  if (parseRequirementsDue(seller.requirementsDue).length > 0) {
+  if (parseRequirementsList(seller.requirementsDue).length > 0) {
     return "Seller has outstanding Stripe requirements";
   }
-  if (!seller.chargesEnabled) {
-    return "Seller charges capability is not enabled";
+  if (!seller.payoutsEnabled) {
+    return "Seller payouts capability is not enabled";
   }
   return "Seller onboarding incomplete";
 }
@@ -407,9 +396,15 @@ export async function recordConsignmentPayoutsForOrderPaid(
   const linked = await db.query.consignmentItems.findMany({
     where: inArray(consignmentItems.productId, productIds),
   });
-  const itemsByProduct = new Map(
-    items.map((item) => [item.productId, item] as const)
-  );
+  const saleByProduct = new Map<string, number>();
+  for (const item of items) {
+    const lineTotal =
+      item.price > 0 ? item.price * Math.max(1, item.quantity) : 0;
+    saleByProduct.set(
+      item.productId,
+      (saleByProduct.get(item.productId) ?? 0) + lineTotal
+    );
+  }
   const created: ConnectPayoutRow[] = [];
   for (const consignmentItem of linked) {
     if (
@@ -427,14 +422,12 @@ export async function recordConsignmentPayoutsForOrderPaid(
     ) {
       continue;
     }
-    const orderItem = itemsByProduct.get(consignmentItem.productId);
-    if (!orderItem) {
+    if (!saleByProduct.has(consignmentItem.productId)) {
       continue;
     }
+    const lineTotal = saleByProduct.get(consignmentItem.productId) ?? 0;
     const saleAmount =
-      orderItem.price > 0
-        ? orderItem.price * Math.max(1, orderItem.quantity)
-        : (consignmentItem.listingPrice ?? 0);
+      lineTotal > 0 ? lineTotal : (consignmentItem.listingPrice ?? 0);
     // oxlint-disable-next-line no-await-in-loop -- sequential ledger writes per item
     const payout = await recordConsignmentPayout(db, {
       item: consignmentItem,
@@ -482,13 +475,41 @@ export async function applyRefundToSellerPayouts(
   if (payouts.length === 0) {
     return 0;
   }
-  const totalCents = Math.round(order.total * 100);
+  const orderTotalCents = Math.max(0, Math.round(order.total * 100));
+  const consignmentBasisCents = payouts.reduce(
+    (sum, payout) => sum + Math.max(0, payout.saleAmountCents),
+    0
+  );
+  const maxRefundableCents =
+    orderTotalCents > 0 ? orderTotalCents : consignmentBasisCents;
   const refundedCents = Math.min(
-    totalCents,
+    maxRefundableCents,
     Math.max(0, Math.round(order.refundedAmount * 100))
   );
-  const remainingFraction =
-    totalCents > 0 ? (totalCents - refundedCents) / totalCents : 0;
+  const fullyRefunded =
+    maxRefundableCents > 0 && refundedCents >= maxRefundableCents;
+  // Refunds apply to the whole order (which can include shipping, tax and
+  // non-consignment items). Allocate the non-consignment share first so those
+  // refunds do not shrink a seller's consignment payout.
+  const nonConsignmentCents = Math.max(
+    0,
+    orderTotalCents - consignmentBasisCents
+  );
+  const consignmentRefundedCents = Math.max(
+    0,
+    refundedCents - nonConsignmentCents
+  );
+  let remainingFraction = 0;
+  if (!fullyRefunded && consignmentBasisCents > 0) {
+    remainingFraction = Math.min(
+      1,
+      Math.max(
+        0,
+        (consignmentBasisCents - consignmentRefundedCents) /
+          consignmentBasisCents
+      )
+    );
+  }
   let changedCount = 0;
   for (const payout of payouts) {
     if (payout.status === "paid" || payout.status === "processing") {
@@ -508,16 +529,15 @@ export async function applyRefundToSellerPayouts(
             )
           );
         changedCount += 1;
-      } else if (
-        remainingFraction > 0 &&
-        remainingFraction < 1 &&
-        payout.status === "paid"
-      ) {
+      } else if (remainingFraction > 0 && remainingFraction < 1) {
         // oxlint-disable-next-line no-await-in-loop -- sequential ledger updates
         await db
           .update(connectPayouts)
           .set({
-            statusReason: "Partial refund after payout — manual review",
+            statusReason:
+              payout.status === "processing"
+                ? "Partial refund while transfer processing — manual review"
+                : "Partial refund after payout — manual review",
             updatedAt: new Date(),
           })
           .where(eq(connectPayouts.id, payout.id));
@@ -584,9 +604,21 @@ export async function syncTransferPayoutFromStripe(
   if (!transfer?.id) {
     return null;
   }
-  const payout = await db.query.connectPayouts.findFirst({
+  let payout = await db.query.connectPayouts.findFirst({
     where: eq(connectPayouts.stripeTransferId, transfer.id),
   });
+  if (!payout && transfer.metadata?.payoutId) {
+    const candidate = await db.query.connectPayouts.findFirst({
+      where: eq(connectPayouts.id, transfer.metadata.payoutId),
+    });
+    if (
+      candidate &&
+      (candidate.stripeTransferId === null ||
+        candidate.stripeTransferId === transfer.id)
+    ) {
+      payout = candidate;
+    }
+  }
   if (!payout) {
     return null;
   }
@@ -605,6 +637,7 @@ export async function syncTransferPayoutFromStripe(
       .set({
         status: "reversed",
         statusReason: "Stripe transfer reversed",
+        stripeTransferId: transfer.id,
         updatedAt: new Date(),
       })
       .where(eq(connectPayouts.id, payout.id));
@@ -616,6 +649,7 @@ export async function syncTransferPayoutFromStripe(
         paidAt: payout.paidAt ?? new Date(),
         status: "paid",
         statusReason: "Paid in Stripe test mode",
+        stripeTransferId: transfer.id,
         updatedAt: new Date(),
       })
       .where(

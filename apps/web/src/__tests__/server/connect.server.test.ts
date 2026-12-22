@@ -37,6 +37,7 @@ import {
   recordConsignmentPayoutForInStoreSale,
   recordConsignmentPayoutsForOrderPaid,
   sellerPayoutsReady,
+  syncTransferPayoutFromStripe,
 } from "@/lib/connect";
 import {
   assertConnectTestMode,
@@ -439,7 +440,9 @@ async function enableAccount(accountId: string) {
   if (!account) {
     throw new Error("Mock account missing");
   }
-  account.charges_enabled = true;
+  // Seller accounts only request the transfers capability, so charges stays
+  // disabled while payouts and onboarding complete.
+  account.charges_enabled = false;
   account.details_submitted = true;
   account.payouts_enabled = true;
   account.requirements = {
@@ -748,6 +751,22 @@ describe("seller onboarding", () => {
       })
     ).toMatchObject({ onboardingStatus: "enabled" });
 
+    // Transfers-only Express accounts never enable charges, but payouts ready
+    // still means onboarding is complete.
+    expect(
+      mapStripeAccountState({
+        charges_enabled: false,
+        details_submitted: true,
+        id: "acct_transfers_only",
+        payouts_enabled: true,
+        requirements: { currently_due: [], past_due: [] },
+      })
+    ).toMatchObject({
+      chargesEnabled: false,
+      onboardingStatus: "enabled",
+      payoutsEnabled: true,
+    });
+
     expect(
       mapStripeAccountState({
         charges_enabled: true,
@@ -770,7 +789,7 @@ describe("seller onboarding", () => {
       requirementsDue: "[]",
     };
     expect(sellerPayoutsReady(base)).toBe(true);
-    expect(sellerPayoutsReady({ ...base, chargesEnabled: false })).toBe(false);
+    expect(sellerPayoutsReady({ ...base, chargesEnabled: false })).toBe(true);
     expect(sellerPayoutsReady({ ...base, payoutsEnabled: false })).toBe(false);
     expect(sellerPayoutsReady({ ...base, detailsSubmitted: false })).toBe(
       false
@@ -885,7 +904,7 @@ describe("payout eligibility, dedupe and refunds", () => {
       "select charges_enabled, onboarding_status, payouts_enabled from connect_sellers"
     );
     expect(seller).toMatchObject({
-      charges_enabled: 1,
+      charges_enabled: 0,
       onboarding_status: "enabled",
       payouts_enabled: 1,
     });
@@ -1025,6 +1044,107 @@ describe("payout eligibility, dedupe and refunds", () => {
       status: "reversed",
       status_reason: "Refund after payout — manual recovery required",
       stripe_transfer_id: "tr_test_existing",
+    });
+  });
+
+  it("aggregates duplicate order lines for the same consignment product", async () => {
+    const { itemId, orderId, productId } = await seedConsignmentSale({
+      commissionPercent: 20,
+      salePrice: 100,
+    });
+    await database.insert(schema.orderItems).values({
+      id: `oi-extra-${itemId}`,
+      orderId,
+      price: 25,
+      productId,
+      quantity: 2,
+      title: "Consignment extra line",
+    });
+    const created = await recordConsignmentPayoutsForOrderPaid(database, {
+      id: orderId,
+    });
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({
+      amountCents: 12_000,
+      commissionAmountCents: 3000,
+      saleAmountCents: 15_000,
+    });
+  });
+
+  it("allocates refunds against shipping and non-consignment amounts first", async () => {
+    const { orderId } = await seedConsignmentSale({
+      commissionPercent: 20,
+      salePrice: 100,
+    });
+    const [payout] = await recordConsignmentPayoutsForOrderPaid(database, {
+      id: orderId,
+    });
+    if (!payout) {
+      throw new Error("payout not created");
+    }
+    // Order total includes $10 shipping on top of the $100 consignment sale.
+    await database
+      .update(schema.orders)
+      .set({
+        paymentStatus: "partially_refunded",
+        refundedAmount: 10,
+        subtotal: 100,
+        total: 110,
+      })
+      .where(eq(schema.orders.id, orderId));
+    await applyRefundToSellerPayouts(database, orderId);
+    let [row] = await queryAll<{
+      amount_cents: number;
+      refunded_cents: number;
+      status: string;
+    }>(
+      "select amount_cents, refunded_cents, status from connect_payouts where id = ?",
+      payout.id
+    );
+    expect(row).toMatchObject({
+      amount_cents: 8000,
+      refunded_cents: 0,
+      status: "blocked",
+    });
+
+    // A $30 refund consumes the $10 shipping plus $20 of the consignment sale.
+    await database
+      .update(schema.orders)
+      .set({ refundedAmount: 30 })
+      .where(eq(schema.orders.id, orderId));
+    await applyRefundToSellerPayouts(database, orderId);
+    [row] = await queryAll<{
+      amount_cents: number;
+      refunded_cents: number;
+      status: string;
+    }>(
+      "select amount_cents, refunded_cents, status from connect_payouts where id = ?",
+      payout.id
+    );
+    expect(row).toMatchObject({
+      amount_cents: 6400,
+      refunded_cents: 1600,
+      status: "blocked",
+    });
+
+    // A full refund including shipping reverses the remaining obligation.
+    await database
+      .update(schema.orders)
+      .set({ paymentStatus: "refunded", refundedAmount: 110 })
+      .where(eq(schema.orders.id, orderId));
+    await applyRefundToSellerPayouts(database, orderId);
+    [row] = await queryAll<{
+      amount_cents: number;
+      refunded_cents: number;
+      status: string;
+    }>(
+      "select amount_cents, refunded_cents, status from connect_payouts where id = ?",
+      payout.id
+    );
+    expect(row).toMatchObject({
+      amount_cents: 0,
+      refunded_cents: 8000,
+      status: "reversed",
     });
   });
 
@@ -1258,6 +1378,78 @@ describe("payout execution and transfer webhooks", () => {
       transferCalls.map((call) => call.headers["Idempotency-Key"])
     );
     expect(keys.size).toBe(1);
+  });
+
+  it("flags processing payouts with partial refunds for manual review and blocks retry", async () => {
+    await onboardAndEnableSeller();
+    const { orderId } = await seedConsignmentSale({
+      commissionPercent: 20,
+      salePrice: 100,
+    });
+    const [payout] = await recordConsignmentPayoutsForOrderPaid(database, {
+      id: orderId,
+    });
+    if (!payout) {
+      throw new Error("payout not created");
+    }
+    await database
+      .update(schema.connectPayouts)
+      .set({ status: "processing" })
+      .where(eq(schema.connectPayouts.id, payout.id));
+    await database
+      .update(schema.orders)
+      .set({ paymentStatus: "partially_refunded", refundedAmount: 25 })
+      .where(eq(schema.orders.id, orderId));
+    await applyRefundToSellerPayouts(database, orderId);
+    const [row] = await queryAll<{
+      status: string;
+      status_reason: string;
+    }>(
+      "select status, status_reason from connect_payouts where id = ?",
+      payout.id
+    );
+    expect(row?.status).toBe("processing");
+    expect(row?.status_reason).toContain("manual review");
+
+    await expect(
+      Reflect.apply(adminPaySellerPayout, null, [
+        { context: ownerContext, data: { payoutId: payout.id } },
+      ])
+    ).rejects.toThrow("manual review");
+    expect(
+      stripeCalls.filter((call) => call.path === "/transfers")
+    ).toHaveLength(0);
+  });
+
+  it("reconciles transfer webhooks via metadata.payoutId when the transfer id was not saved", async () => {
+    const { orderId } = await seedConsignmentSale({
+      commissionPercent: 20,
+      salePrice: 100,
+    });
+    const [payout] = await recordConsignmentPayoutsForOrderPaid(database, {
+      id: orderId,
+    });
+    if (!payout) {
+      throw new Error("payout not created");
+    }
+    await database
+      .update(schema.connectPayouts)
+      .set({ status: "processing", stripeTransferId: null })
+      .where(eq(schema.connectPayouts.id, payout.id));
+    const synced = await syncTransferPayoutFromStripe(
+      database,
+      {
+        amount: 8000,
+        id: "tr_meta_1",
+        metadata: { payoutId: payout.id },
+      },
+      "transfer.created"
+    );
+    expect(synced).toMatchObject({
+      id: payout.id,
+      status: "paid",
+      stripeTransferId: "tr_meta_1",
+    });
   });
 
   it("syncs payout state from transfer.created and transfer.reversed webhooks and rejects live events", async () => {

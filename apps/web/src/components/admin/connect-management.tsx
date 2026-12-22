@@ -1,4 +1,3 @@
-/* oxlint-disable typescript/no-explicit-any */
 import { Badge } from "@reluxury/ui/components/badge";
 import { Button } from "@reluxury/ui/components/button";
 import { Input } from "@reluxury/ui/components/input";
@@ -15,58 +14,19 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { ConnectStatusPill } from "@/components/connect-status-pill";
 import {
   adminPaySellerPayout,
   adminRefreshSellerStatus,
   adminStartSellerOnboarding,
 } from "@/functions/connect";
+import type { ConnectPayoutRow, ConnectSellerRow } from "@/lib/connect";
+import {
+  formatConnectCurrency,
+  parseRequirementsList,
+} from "@/lib/connect-shared";
 import { adminConnectOverviewQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
-
-function currency(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-function parseRequirements(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-const SELLER_STATUS_LABELS: Record<string, string> = {
-  disabled: "Disabled",
-  enabled: "Enabled",
-  not_started: "Not started",
-  pending: "Onboarding pending",
-  restricted: "Restricted",
-};
-
-const PAYOUT_STATUS_LABELS: Record<string, string> = {
-  blocked: "Blocked",
-  eligible: "Eligible",
-  failed: "Failed",
-  paid: "Paid (test)",
-  processing: "Processing",
-  reversed: "Reversed",
-};
-
-function statusClass(status: string): string {
-  if (status === "enabled" || status === "eligible") {
-    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
-  }
-  if (status === "paid") {
-    return "border-sky-500/40 bg-sky-500/10 text-sky-400";
-  }
-  if (status === "disabled" || status === "failed" || status === "reversed") {
-    return "border-destructive/40 bg-destructive/10 text-destructive";
-  }
-  return "border-gold/30 bg-gold/10 text-gold";
-}
 
 function payoutActionLabel(isBusy: boolean, status: string): string {
   if (isBusy) {
@@ -75,16 +35,37 @@ function payoutActionLabel(isBusy: boolean, status: string): string {
   return status === "processing" ? "Retry transfer" : "Pay (test mode)";
 }
 
+interface OnboardingLink {
+  sellerEmail: string;
+  sellerName: string;
+  url: string;
+}
+
 export default function ConnectManagement() {
-  const { data, isLoading, refetch } = useQuery(
-    adminConnectOverviewQueryOptions()
-  );
+  const {
+    data,
+    error: queryError,
+    isError,
+    isLoading,
+    refetch,
+  } = useQuery(adminConnectOverviewQueryOptions());
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
-  const [linkUrl, setLinkUrl] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [link, setLink] = useState<OnboardingLink | null>(null);
+  const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
 
   const connectEnabled = data?.connectEnabled === true;
+  const isBusy = (key: string) => busyActions.has(key);
+  const startBusy = (key: string) => {
+    setBusyActions((previous) => new Set(previous).add(key));
+  };
+  const endBusy = (key: string) => {
+    setBusyActions((previous) => {
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+  };
 
   const handleStartOnboarding = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -92,12 +73,18 @@ export default function ConnectManagement() {
       toast.error("Seller name and email are required");
       return;
     }
-    setBusy("onboarding");
+    const action = "onboarding";
+    setLink(null);
+    startBusy(action);
     try {
       const result = await adminStartSellerOnboarding({
         data: { email: email.trim(), name: name.trim() },
       });
-      setLinkUrl(result.linkUrl);
+      setLink({
+        sellerEmail: result.seller.email,
+        sellerName: result.seller.name,
+        url: result.linkUrl,
+      });
       toast.success("Seller onboarding link created (Stripe test mode)");
       await queryClient.invalidateQueries({
         queryKey: adminConnectOverviewQueryOptions().queryKey,
@@ -107,25 +94,27 @@ export default function ConnectManagement() {
         error instanceof Error ? error.message : "Onboarding could not start"
       );
     } finally {
-      setBusy(null);
+      endBusy(action);
     }
   };
 
   const handleRefreshSeller = async (sellerId: string) => {
-    setBusy(`seller-${sellerId}`);
+    const action = `seller-${sellerId}`;
+    startBusy(action);
     try {
       await adminRefreshSellerStatus({ data: { sellerId } });
       toast.success("Seller status refreshed from Stripe test mode");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Refresh failed");
     } finally {
-      setBusy(null);
-      await refetch();
+      endBusy(action);
     }
+    await refetch();
   };
 
   const handlePayPayout = async (payoutId: string) => {
-    setBusy(`payout-${payoutId}`);
+    const action = `payout-${payoutId}`;
+    startBusy(action);
     try {
       const result = await adminPaySellerPayout({ data: { payoutId } });
       toast.success(
@@ -136,12 +125,33 @@ export default function ConnectManagement() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Payout failed");
     } finally {
-      setBusy(null);
-      await queryClient.invalidateQueries({
-        queryKey: adminConnectOverviewQueryOptions().queryKey,
-      });
+      endBusy(action);
     }
+    await queryClient.invalidateQueries({
+      queryKey: adminConnectOverviewQueryOptions().queryKey,
+    });
   };
+
+  if (isError) {
+    return (
+      <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-8 text-sm text-muted-foreground">
+        Seller payouts could not be loaded. You may not have payout permissions.
+        {queryError instanceof Error && (
+          <div className="mt-2 text-xs text-destructive">
+            {queryError.message}
+          </div>
+        )}
+        <Button
+          size="sm"
+          variant="outline"
+          className="ml-3"
+          onClick={() => void refetch()}
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
 
   if (isLoading || !data) {
     return (
@@ -205,7 +215,7 @@ export default function ConnectManagement() {
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Synth Seller"
-              disabled={!connectEnabled || busy === "onboarding"}
+              disabled={!connectEnabled || isBusy("onboarding")}
             />
           </div>
           <div className="space-y-1.5">
@@ -216,34 +226,35 @@ export default function ConnectManagement() {
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               placeholder="seller@example.invalid"
-              disabled={!connectEnabled || busy === "onboarding"}
+              disabled={!connectEnabled || isBusy("onboarding")}
             />
           </div>
           <Button
             type="submit"
-            disabled={!connectEnabled || busy === "onboarding"}
+            disabled={!connectEnabled || isBusy("onboarding")}
             className="bg-gold text-primary-foreground hover:bg-gold-dark"
           >
-            {busy === "onboarding" ? "Creating…" : "Create onboarding link"}
+            {isBusy("onboarding") ? "Creating…" : "Create onboarding link"}
           </Button>
         </form>
-        {linkUrl && (
+        {link && (
           <div className="space-y-2 rounded-lg border border-gold/20 bg-gold/5 p-3">
             <Label htmlFor="connect-onboarding-link">
-              Hosted onboarding link (Stripe test mode)
+              Hosted onboarding link (Stripe test mode) — {link.sellerName} (
+              {link.sellerEmail})
             </Label>
             <div className="flex flex-col sm:flex-row gap-2">
               <Input
                 id="connect-onboarding-link"
                 readOnly
-                value={linkUrl}
+                value={link.url}
                 className="font-mono text-xs"
               />
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => {
-                  window.open(linkUrl, "_blank", "noopener,noreferrer");
+                  window.open(link.url, "_blank", "noopener,noreferrer");
                 }}
               >
                 Open link
@@ -281,8 +292,8 @@ export default function ConnectManagement() {
                   </TableCell>
                 </TableRow>
               ) : (
-                data.sellers.map((seller: any) => {
-                  const requirements = parseRequirements(
+                data.sellers.map((seller: ConnectSellerRow) => {
+                  const requirements = parseRequirementsList(
                     seller.requirementsDue ?? "[]"
                   );
                   return (
@@ -299,12 +310,7 @@ export default function ConnectManagement() {
                         )}
                       </TableCell>
                       <TableCell>
-                        <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${statusClass(seller.onboardingStatus)}`}
-                        >
-                          {SELLER_STATUS_LABELS[seller.onboardingStatus] ??
-                            seller.onboardingStatus}
-                        </span>
+                        <ConnectStatusPill status={seller.onboardingStatus} />
                         {seller.disabledReason && (
                           <div className="text-[11px] text-destructive mt-1">
                             {seller.disabledReason}
@@ -335,11 +341,11 @@ export default function ConnectManagement() {
                           disabled={
                             !connectEnabled ||
                             !seller.stripeAccountId ||
-                            busy === `seller-${seller.id}`
+                            isBusy(`seller-${seller.id}`)
                           }
                           onClick={() => handleRefreshSeller(seller.id)}
                         >
-                          {busy === `seller-${seller.id}`
+                          {isBusy(`seller-${seller.id}`)
                             ? "Refreshing…"
                             : "Refresh status"}
                         </Button>
@@ -382,7 +388,7 @@ export default function ConnectManagement() {
                   </TableCell>
                 </TableRow>
               ) : (
-                data.payouts.map((payout: any) => (
+                data.payouts.map((payout: ConnectPayoutRow) => (
                   <TableRow key={payout.id} className="border-gold/10">
                     <TableCell>
                       <div className="text-sm">{payout.sellerName}</div>
@@ -403,22 +409,29 @@ export default function ConnectManagement() {
                       )}
                     </TableCell>
                     <TableCell className="text-right text-xs font-mono">
-                      {currency(payout.saleAmountCents)}
+                      {formatConnectCurrency(
+                        payout.saleAmountCents,
+                        payout.currency
+                      )}
                     </TableCell>
                     <TableCell className="text-right text-sm font-mono text-gold">
-                      {currency(payout.amountCents)}
+                      {formatConnectCurrency(
+                        payout.amountCents,
+                        payout.currency
+                      )}
                       {payout.refundedCents > 0 && (
                         <div className="text-[10px] text-muted-foreground">
-                          −{currency(payout.refundedCents)} refunded
+                          −
+                          {formatConnectCurrency(
+                            payout.refundedCents,
+                            payout.currency
+                          )}{" "}
+                          refunded
                         </div>
                       )}
                     </TableCell>
                     <TableCell className="max-w-[240px]">
-                      <span
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${statusClass(payout.status)}`}
-                      >
-                        {PAYOUT_STATUS_LABELS[payout.status] ?? payout.status}
-                      </span>
+                      <ConnectStatusPill status={payout.status} />
                       {payout.statusReason && (
                         <div className="text-[11px] text-muted-foreground mt-1">
                           {payout.statusReason}
@@ -438,17 +451,20 @@ export default function ConnectManagement() {
                     <TableCell className="text-right">
                       {(payout.status === "eligible" ||
                         payout.status === "processing") &&
+                        !payout.statusReason
+                          ?.toLowerCase()
+                          .includes("manual review") &&
                         payout.amountCents > 0 && (
                           <Button
                             size="sm"
                             disabled={
-                              !connectEnabled || busy === `payout-${payout.id}`
+                              !connectEnabled || isBusy(`payout-${payout.id}`)
                             }
                             className="bg-gold text-primary-foreground hover:bg-gold-dark"
                             onClick={() => handlePayPayout(payout.id)}
                           >
                             {payoutActionLabel(
-                              busy === `payout-${payout.id}`,
+                              isBusy(`payout-${payout.id}`),
                               payout.status
                             )}
                           </Button>

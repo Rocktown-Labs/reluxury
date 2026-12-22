@@ -1033,6 +1033,12 @@ export const adminMarkConsignmentInStoreSale = createServerFn({
       item,
       salePrice: data.salePrice,
     });
+    // Record the deduped payout obligation before committing the sale, so a
+    // failed ledger write leaves the item retryable instead of losing it.
+    await recordConsignmentPayoutForInStoreSale(db, {
+      item,
+      saleAmount: data.salePrice,
+    });
     await db
       .update(consignmentItems)
       .set({
@@ -1062,10 +1068,6 @@ export const adminMarkConsignmentInStoreSale = createServerFn({
       },
       entityId: item.id,
       entityType: "consignment_item",
-    });
-    await recordConsignmentPayoutForInStoreSale(db, {
-      item,
-      saleAmount: data.salePrice,
     });
     return { payout, success: true };
   });

@@ -1,4 +1,3 @@
-import { getAppBaseUrl } from "@reluxury/auth/mail";
 /* oxlint-disable complexity */
 import { createDb } from "@reluxury/db";
 import { connectPayouts, connectSellers } from "@reluxury/db/schema";
@@ -66,7 +65,7 @@ async function createSellerOnboardingLink(
   return { linkUrl: link.url, seller };
 }
 
-/** Run a live/test-mode preflight using the same configured app base URL. */
+/** Run a preflight using the same app URL as generated onboarding links. */
 export const adminGetConnectOverview = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -81,7 +80,7 @@ export const adminGetConnectOverview = createServerFn({ method: "GET" })
       }),
     ]);
     return {
-      appBaseUrl: getAppBaseUrl(),
+      appBaseUrl: getStripeAppUrl(),
       connectEnabled: isConnectTestMode(),
       mode: getStripeMode(),
       payouts,
@@ -166,6 +165,12 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
     if (payout.amountCents <= 0) {
       throw new Error("Payout amount must be greater than zero");
     }
+    if (
+      payout.status === "processing" &&
+      payout.statusReason?.toLowerCase().includes("manual review")
+    ) {
+      throw new Error("Payout requires manual review before retrying");
+    }
     const seller = await findSellerForPayout(db, payout);
     if (!seller?.stripeAccountId || !sellerPayoutsReady(seller)) {
       throw new Error("Seller is not eligible for payouts");
@@ -196,8 +201,9 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
       throw new Error("Payout is not eligible for payment");
     }
 
+    let transfer: Awaited<ReturnType<typeof createStripeTransfer>>;
     try {
-      const transfer = await createStripeTransfer({
+      transfer = await createStripeTransfer({
         amountCents: payout.amountCents,
         destination: seller.stripeAccountId,
         idempotencyKey: payout.idempotencyKey,
@@ -209,35 +215,6 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
         },
         transferGroup: payout.orderId ? `order:${payout.orderId}` : undefined,
       });
-      await db
-        .update(connectPayouts)
-        .set({
-          lastError: null,
-          paidAt: new Date(),
-          status: "paid",
-          statusReason: "Paid in Stripe test mode",
-          stripeTransferId: transfer.id,
-          updatedAt: new Date(),
-        })
-        .where(eq(connectPayouts.id, payout.id));
-      await auditAction({
-        action: "connect.payout_paid",
-        actorUserId: context.session?.user.id ?? null,
-        details: {
-          amountCents: payout.amountCents,
-          transferId: transfer.id,
-        },
-        entityId: payout.id,
-        entityType: "connect_payout",
-      });
-      const updated = await db.query.connectPayouts.findFirst({
-        where: eq(connectPayouts.id, payout.id),
-      });
-      return {
-        alreadyPaid: false,
-        payout: updated ?? payout,
-        transferId: transfer.id,
-      };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isDefinitiveStripeRejection(error)) {
@@ -262,6 +239,37 @@ export const adminPaySellerPayout = createServerFn({ method: "POST" })
       }
       throw error;
     }
+    // If a post-transfer write fails, the payout stays retryable: Stripe's
+    // idempotency key returns the same transfer on the next attempt.
+    await db
+      .update(connectPayouts)
+      .set({
+        lastError: null,
+        paidAt: new Date(),
+        status: "paid",
+        statusReason: "Paid in Stripe test mode",
+        stripeTransferId: transfer.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(connectPayouts.id, payout.id));
+    await auditAction({
+      action: "connect.payout_paid",
+      actorUserId: context.session?.user.id ?? null,
+      details: {
+        amountCents: payout.amountCents,
+        transferId: transfer.id,
+      },
+      entityId: payout.id,
+      entityType: "connect_payout",
+    });
+    const updated = await db.query.connectPayouts.findFirst({
+      where: eq(connectPayouts.id, payout.id),
+    });
+    return {
+      alreadyPaid: false,
+      payout: updated ?? payout,
+      transferId: transfer.id,
+    };
   });
 
 export const getMySellerStatus = createServerFn({ method: "GET" })

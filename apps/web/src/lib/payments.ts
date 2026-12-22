@@ -1062,6 +1062,9 @@ export async function completeOrderRefundClaim(
   }
   const stripeStatus = input.stripeStatus ?? "succeeded";
   if (claim.status === "succeeded") {
+    // The claim batch may have committed before a previous payout-ledger
+    // adjustment failed; the helper is idempotent, so heal on retries too.
+    await applyRefundToSellerPayouts(db, order.id);
     return { order, refunded: false, status: "succeeded" };
   }
   if (claim.status === "failed" && stripeStatus !== "succeeded") {
@@ -1324,6 +1327,11 @@ async function reconcileSingleStripeRefund(
   const stripeStatus = input.stripeStatus ?? "succeeded";
   if (row) {
     if (row.status === "succeeded") {
+      if (stripeStatus === "succeeded") {
+        // Heal payout adjustments if the original refund path committed the
+        // ledger before applyRefundToSellerPayouts threw.
+        await applyRefundToSellerPayouts(db, order.id);
+      }
       return order;
     }
     // A failed claim is terminal for failed/canceled statuses, but if Stripe

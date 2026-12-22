@@ -1,5 +1,4 @@
 /* oxlint-disable complexity */
-import { Badge } from "@reluxury/ui/components/badge";
 import { Button } from "@reluxury/ui/components/button";
 import {
   Table,
@@ -9,12 +8,18 @@ import {
   TableHeader,
   TableRow,
 } from "@reluxury/ui/components/table";
-import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
 import { ArrowLeft, ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
+import { ConnectStatusPill } from "@/components/connect-status-pill";
 import {
   getMySellerStatus,
   refreshMySellerStatus,
@@ -22,6 +27,10 @@ import {
 } from "@/functions/connect";
 import { getUser } from "@/functions/get-user";
 import type { ConnectPayoutRow } from "@/lib/connect";
+import {
+  formatConnectCurrency,
+  parseRequirementsList,
+} from "@/lib/connect-shared";
 
 const sellerSearchSchema = z.object({
   refresh: z.coerce.number().optional(),
@@ -41,57 +50,10 @@ export const Route = createFileRoute("/seller")({
   validateSearch: (search) => sellerSearchSchema.parse(search),
 });
 
-const STATUS_LABELS: Record<string, string> = {
-  disabled: "Disabled",
-  enabled: "Enabled — ready for payouts",
-  not_started: "Not started",
-  pending: "Onboarding pending",
-  restricted: "Action needed",
-};
-
-const PAYOUT_LABELS: Record<string, string> = {
-  blocked: "Blocked",
-  eligible: "Eligible — awaiting payout",
-  failed: "Failed",
-  paid: "Paid (test mode)",
-  processing: "Processing",
-  reversed: "Reversed",
-};
-
-function statusClass(status: string): string {
-  if (status === "enabled" || status === "eligible") {
-    return "border-emerald-500/40 bg-emerald-500/10 text-emerald-400";
-  }
-  if (status === "paid") {
-    return "border-sky-500/40 bg-sky-500/10 text-sky-400";
-  }
-  if (status === "disabled" || status === "failed" || status === "reversed") {
-    return "border-destructive/40 bg-destructive/10 text-destructive";
-  }
-  return "border-gold/30 bg-gold/10 text-gold";
-}
-
-function currency(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-function parseRequirements(raw: string | undefined): string[] {
-  if (!raw) {
-    return [];
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 function SellerComponent() {
   const { seller, payouts } = Route.useLoaderData();
   const search = Route.useSearch();
+  const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
 
   const handleOnboarding = async () => {
@@ -111,15 +73,16 @@ function SellerComponent() {
     setBusy("refresh");
     try {
       await refreshMySellerStatus();
+      await router.invalidate();
       toast.success("Status refreshed from Stripe test mode");
-      window.location.reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Refresh failed");
+    } finally {
       setBusy(null);
     }
   };
 
-  const requirements = parseRequirements(seller?.requirementsDue);
+  const requirements = parseRequirementsList(seller?.requirementsDue);
   const sellerStatus = seller?.onboardingStatus ?? "not_started";
 
   return (
@@ -165,9 +128,7 @@ function SellerComponent() {
                   "Sign in with the email your consignment is under."}
               </p>
             </div>
-            <Badge variant="outline" className={statusClass(sellerStatus)}>
-              {STATUS_LABELS[sellerStatus] ?? sellerStatus}
-            </Badge>
+            <ConnectStatusPill status={sellerStatus} />
           </div>
 
           {seller && (
@@ -273,25 +234,24 @@ function SellerComponent() {
                         )}
                       </TableCell>
                       <TableCell className="text-sm">
-                        {payout.sellerName}
-                        <div className="text-[11px] text-muted-foreground">
-                          {payout.consignmentItemId
-                            ? `Item ${payout.consignmentItemId.slice(0, 8)}`
-                            : "Consignment sale"}
-                        </div>
+                        {payout.consignmentItemId
+                          ? `Item ${payout.consignmentItemId.slice(0, 8)}`
+                          : "Consignment sale"}
                       </TableCell>
                       <TableCell className="text-right text-xs font-mono text-muted-foreground">
-                        {currency(payout.saleAmountCents)}
+                        {formatConnectCurrency(
+                          payout.saleAmountCents,
+                          payout.currency
+                        )}
                       </TableCell>
                       <TableCell className="text-right text-sm font-mono text-gold">
-                        {currency(payout.amountCents)}
+                        {formatConnectCurrency(
+                          payout.amountCents,
+                          payout.currency
+                        )}
                       </TableCell>
                       <TableCell className="max-w-[240px]">
-                        <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] ${statusClass(payout.status)}`}
-                        >
-                          {PAYOUT_LABELS[payout.status] ?? payout.status}
-                        </span>
+                        <ConnectStatusPill status={payout.status} />
                         {payout.statusReason && (
                           <div className="mt-1 text-[11px] text-muted-foreground">
                             {payout.statusReason}
