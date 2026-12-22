@@ -1278,6 +1278,16 @@ describe("passwordless email OTP signup and sign-in", () => {
     const emailLimited = await requestOtp(email);
     expect(emailLimited.status).toBe(429);
     expect(emailLimited.body?.code).toBe("OTP_RATE_LIMITED");
+    // Rejected requests release the reserved cooldown so the next attempt
+    // still reports OTP_RATE_LIMITED rather than OTP_COOLDOWN.
+    expect(
+      await queryAll(
+        "select key from email_otp_rate_limits where key='cooldown:limits@example.invalid'"
+      )
+    ).toHaveLength(0);
+    const stillLimited = await requestOtp(email);
+    expect(stillLimited.status).toBe(429);
+    expect(stillLimited.body?.code).toBe("OTP_RATE_LIMITED");
 
     for (let index = 1; index <= 10; index += 1) {
       // oxlint-disable-next-line no-await-in-loop -- IP window is sequential

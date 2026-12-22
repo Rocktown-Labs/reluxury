@@ -51,7 +51,11 @@ export default function Header() {
           ]);
           // Loader-backed pages (e.g. /checkout) already rendered before the
           // merge completed, so re-run their loaders to show the merged cart.
-          await router.invalidate({ sync: true });
+          try {
+            await router.invalidate({ sync: true });
+          } catch {
+            // Best-effort refresh: the cart query is already invalidated.
+          }
         }
       };
       void syncGuestCart();

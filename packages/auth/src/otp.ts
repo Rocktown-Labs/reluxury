@@ -439,6 +439,11 @@ export const requestOtp = createAuthEndpoint(
     );
     if (!emailLimit.allowed || !ipLimit.allowed) {
       await db.batch([
+        // The request was rejected before any code was produced, so also
+        // release the cooldown reserved above and report the rate limit.
+        db
+          .delete(emailOtpRateLimits)
+          .where(eq(emailOtpRateLimits.key, `cooldown:${email}`)),
         decrementRateLimit(db, emailKey),
         decrementRateLimit(db, ipKey),
       ]);
