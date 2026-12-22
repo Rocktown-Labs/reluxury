@@ -293,14 +293,14 @@ type BatchStatement = unknown;
 async function runBatch(
   db: AppDb,
   statements: BatchStatement[]
-): Promise<void> {
+): Promise<unknown[]> {
   if (statements.length === 0) {
-    return;
+    return [];
   }
   const batchDb = db as unknown as {
-    batch: (items: BatchStatement[]) => Promise<unknown>;
+    batch: (items: BatchStatement[]) => Promise<unknown[]>;
   };
-  await batchDb.batch(statements);
+  return (await batchDb.batch(statements)) ?? [];
 }
 
 async function buildReservationRestoreStatements(
@@ -377,50 +377,125 @@ export async function releaseOrderReservation(
   orderId: string,
   options: { failureReason?: string; paymentStatus: "cancelled" | "failed" }
 ): Promise<boolean> {
-  const updated = await db
-    .update(orders)
-    .set({
-      paymentFailureReason: options.failureReason ?? null,
-      paymentStatus: options.paymentStatus,
-      reservationStatus: "released",
-      status: "cancelled",
-    })
-    .where(
-      and(
-        eq(orders.id, orderId),
-        eq(orders.reservationStatus, "reserved"),
-        inArray(orders.paymentStatus, ["unpaid", "failed", "cancelled"])
-      )
-    )
-    .returning({ id: orders.id });
-
-  if (updated.length === 0) {
-    return false;
-  }
-
   const order = await db.query.orders.findFirst({
     where: eq(orders.id, orderId),
   });
-  if (!order) {
-    return true;
+  if (
+    !order ||
+    order.reservationStatus !== "reserved" ||
+    (order.paymentStatus !== "unpaid" &&
+      order.paymentStatus !== "failed" &&
+      order.paymentStatus !== "cancelled")
+  ) {
+    return false;
   }
 
-  await db
-    .update(eventRegistrations)
-    .set({
-      paymentStatus: options.paymentStatus === "failed" ? "failed" : "pending",
-      status: "cancelled",
-    })
-    .where(
-      and(
-        eq(eventRegistrations.orderId, orderId),
-        eq(eventRegistrations.status, "pending_payment")
-      )
-    );
-  await restoreOrderInventoryAndSeats(db, order);
-  return true;
-}
+  const items = await db.query.orderItems.findMany({
+    where: eq(orderItems.orderId, order.id),
+  });
+  const { workshopIds } = await workshopItems(db, items);
+  const nowMs = Date.now();
+  // Every restore statement is guarded by the order still being reserved, and
+  // the order update runs last in the same D1 batch (one transaction). A
+  // crash/retry or concurrent release therefore restores stock and seats at
+  // most once, and a failed statement rolls the whole release back.
+  const orderGuard = sql`EXISTS (SELECT 1 FROM orders WHERE id = ${order.id} AND reservation_status = 'reserved' AND payment_status IN ('unpaid', 'failed', 'cancelled'))`;
+  const statements: BatchStatement[] = [];
 
+  for (const item of items) {
+    if (workshopIds.has(item.productId)) {
+      continue;
+    }
+    statements.push(
+      db
+        .update(products)
+        .set({ quantity: sql`${products.quantity} + ${item.quantity}` })
+        .where(and(eq(products.id, item.productId), orderGuard))
+    );
+  }
+
+  statements.push(
+    db
+      .update(consignmentItems)
+      .set({ soldOrderId: null, status: "listed" })
+      .where(
+        and(
+          eq(consignmentItems.soldOrderId, order.id),
+          eq(consignmentItems.status, "sold_online"),
+          orderGuard
+        )
+      )
+  );
+
+  statements.push(
+    db
+      .update(eventRegistrations)
+      .set({
+        paymentStatus:
+          options.paymentStatus === "failed" ? "failed" : "pending",
+        status: "cancelled",
+      })
+      .where(
+        and(
+          eq(eventRegistrations.orderId, order.id),
+          eq(eventRegistrations.status, "pending_payment"),
+          orderGuard
+        )
+      )
+  );
+
+  if (order.userId && items.length > 0) {
+    const existingCart = await db.query.cartItems.findMany({
+      where: eq(cartItems.userId, order.userId),
+    });
+    const cartKeys = new Set(
+      existingCart.map((line) => `${line.productId}:${line.size ?? ""}`)
+    );
+    for (const item of items) {
+      const key = `${item.productId}:${item.size ?? ""}`;
+      if (cartKeys.has(key)) {
+        continue;
+      }
+      cartKeys.add(key);
+      statements.push(
+        db.run(sql`
+          INSERT INTO cart_items (id, user_id, product_id, quantity, size, created_at, updated_at)
+          SELECT ${crypto.randomUUID()}, ${order.userId}, ${item.productId}, ${item.quantity}, ${item.size}, ${nowMs}, ${nowMs}
+          WHERE ${orderGuard}
+            AND NOT EXISTS (
+              SELECT 1 FROM cart_items
+              WHERE user_id = ${order.userId}
+                AND product_id = ${item.productId}
+                AND size IS ${item.size}
+            )
+        `)
+      );
+    }
+  }
+
+  statements.push(
+    db
+      .update(orders)
+      .set({
+        paymentFailureReason: options.failureReason ?? null,
+        paymentStatus: options.paymentStatus,
+        reservationStatus: "released",
+        status: "cancelled",
+      })
+      .where(
+        and(
+          eq(orders.id, order.id),
+          eq(orders.reservationStatus, "reserved"),
+          inArray(orders.paymentStatus, ["unpaid", "failed", "cancelled"])
+        )
+      )
+      .returning({ id: orders.id })
+  );
+
+  const results = await runBatch(db, statements);
+  const last = results.at(-1);
+  return Array.isArray(last) && last.length > 0;
+}
 export async function releaseExpiredOrderReservations(
   db: AppDb,
   nowMs: number = Date.now()
@@ -524,7 +599,7 @@ export async function markOrderPaid(
     order.paymentStatus === "failed" ||
     order.paymentStatus === "cancelled"
   ) {
-    await db
+    const [paidUpdate] = await db
       .update(orders)
       .set({
         paidAt: new Date(),
@@ -541,7 +616,23 @@ export async function markOrderPaid(
           eq(orders.reservationStatus, "reserved"),
           inArray(orders.paymentStatus, ["unpaid", "failed", "cancelled"])
         )
-      );
+      )
+      .returning({ id: orders.id });
+    if (!paidUpdate) {
+      const latest = await db.query.orders.findFirst({
+        where: eq(orders.id, order.id),
+      });
+      if (
+        latest?.reservationStatus === "released" &&
+        (latest.paymentStatus === "unpaid" ||
+          latest.paymentStatus === "failed" ||
+          latest.paymentStatus === "cancelled")
+      ) {
+        // A cancellation/expiry released the hold between our read and update.
+        // Re-enter the late-payment manual-review path instead of swallowing it.
+        return markOrderPaid(db, input);
+      }
+    }
   }
 
   const current = await db.query.orders.findFirst({
