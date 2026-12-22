@@ -148,13 +148,21 @@ export const emailOtpCodes = sqliteTable(
   ]
 );
 
-export const emailOtpRateLimits = sqliteTable("email_otp_rate_limits", {
-  count: integer("count").default(0).notNull(),
-  key: text("key").primaryKey(),
-  windowStartedAt: integer("window_started_at", {
-    mode: "timestamp_ms",
-  }).notNull(),
-});
+export const emailOtpRateLimits = sqliteTable(
+  "email_otp_rate_limits",
+  {
+    count: integer("count").default(0).notNull(),
+    key: text("key").primaryKey(),
+    windowStartedAt: integer("window_started_at", {
+      mode: "timestamp_ms",
+    }).notNull(),
+  },
+  (table) => [
+    index("email_otp_rate_limits_window_started_at_idx").on(
+      table.windowStartedAt
+    ),
+  ]
+);
 
 export const userRelations = relations(user, ({ many }) => ({
   accounts: many(account),

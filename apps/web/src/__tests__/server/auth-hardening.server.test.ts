@@ -1168,6 +1168,12 @@ describe("passwordless email OTP signup and sign-in", () => {
     expect(cooledDown.status).toBe(429);
     expect(cooledDown.body?.code).toBe("OTP_COOLDOWN");
     expect(await captures()).toHaveLength(1);
+    expect(
+      await queryAll<{ count: number }>(
+        "select count from email_otp_rate_limits where key=?",
+        `request:email:${email}`
+      )
+    ).toEqual([{ count: 1 }]);
 
     await clearCooldowns();
     const secondRequest = await requestOtp(email);
@@ -1181,6 +1187,45 @@ describe("passwordless email OTP signup and sign-in", () => {
     const fresh = await verifyOtp(email, secondCode);
     expect(fresh.status).toBe(200);
     expect(fresh.body).toMatchObject({ ok: true, redirectTo: "/dashboard" });
+  });
+
+  it("does not consume request budget while requests are in resend cooldown", async () => {
+    const email = "cooldown-budget@example.invalid";
+    const ip = "198.51.100.44";
+    const first = await requestOtp(email, ip);
+    expect(first.status).toBe(200);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- cooldown retries are sequential
+      const cooledDown = await requestOtp(email, ip);
+      expect(cooledDown.status).toBe(429);
+      expect(cooledDown.body?.code).toBe("OTP_COOLDOWN");
+    }
+    expect(
+      await queryAll<{ count: number }>(
+        "select count from email_otp_rate_limits where key=?",
+        `request:email:${email}`
+      )
+    ).toEqual([{ count: 1 }]);
+
+    // The remaining four successful requests in the window still work; the
+    // sixth is rate-limited without pushing the stored count past the cap.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- budget fills sequentially
+      await clearCooldowns();
+      // oxlint-disable-next-line no-await-in-loop -- budget fills sequentially
+      const accepted = await requestOtp(email, ip);
+      expect(accepted.status).toBe(200);
+    }
+    await clearCooldowns();
+    const limited = await requestOtp(email, ip);
+    expect(limited.status).toBe(429);
+    expect(limited.body?.code).toBe("OTP_RATE_LIMITED");
+    expect(
+      await queryAll<{ count: number }>(
+        "select count from email_otp_rate_limits where key=?",
+        `request:email:${email}`
+      )
+    ).toEqual([{ count: 5 }]);
   });
 
   it("rejects expired codes and caps wrong-code attempts per code", async () => {
@@ -1461,6 +1506,13 @@ describe("passwordless email OTP signup and sign-in", () => {
           "cooldown:mail-fail@example.invalid"
         )
       ).toHaveLength(0);
+      const refunded = await queryAll<{ count: number; key: string }>(
+        "select key, count from email_otp_rate_limits where key in (?, ?)",
+        "request:email:mail-fail@example.invalid",
+        "request:ip:198.51.100.12"
+      );
+      expect(refunded).toHaveLength(2);
+      expect(refunded.every((row) => row.count === 0)).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
       delete hoisted.env.EMAIL;

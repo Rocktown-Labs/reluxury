@@ -6,7 +6,7 @@ import {
   SheetTrigger,
 } from "@reluxury/ui/components/sheet";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { ShoppingBag, Menu, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -28,6 +28,7 @@ const NAV_LINKS = [
 ] as const;
 
 export default function Header() {
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { data: session } = authClient.useSession();
   const [guestCount, setGuestCount] = useState(0);
@@ -44,7 +45,13 @@ export default function Header() {
       const syncGuestCart = async () => {
         const merged = await mergeGuestCartAfterSignIn();
         if (merged) {
-          await queryClient.invalidateQueries({ queryKey: ["cart-count"] });
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ["cart"] }),
+            queryClient.invalidateQueries({ queryKey: ["cart-count"] }),
+          ]);
+          // Loader-backed pages (e.g. /checkout) already rendered before the
+          // merge completed, so re-run their loaders to show the merged cart.
+          await router.invalidate({ sync: true });
         }
       };
       void syncGuestCart();
@@ -58,7 +65,7 @@ export default function Header() {
       window.removeEventListener("focus", update);
       window.removeEventListener("reluxury-cart-changed", update);
     };
-  }, [session]);
+  }, [router, session]);
 
   let serverCount = 0;
   if (serverCart) {

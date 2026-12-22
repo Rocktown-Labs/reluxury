@@ -1,0 +1,1 @@
+CREATE INDEX `email_otp_rate_limits_window_started_at_idx` ON `email_otp_rate_limits` (`window_started_at`);

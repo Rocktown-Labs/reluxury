@@ -296,7 +296,7 @@ function SellComponent() {
                 Sign in to start
               </h2>
               <p className="text-sm text-muted-foreground">
-                We&apos;ll email you a six-digit code — no password needed.
+                We&apos;ll email you a sign-in code — no password needed.
                 Signing in keeps you right here, and your intake form appears
                 after you&apos;re in.
               </p>

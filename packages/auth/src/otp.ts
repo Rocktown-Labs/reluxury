@@ -255,6 +255,15 @@ async function bumpWindow(
   return row ?? { count: 1, windowStartedAt: now };
 }
 
+function decrementRateLimit(db: AuthDb, key: string) {
+  return db
+    .update(emailOtpRateLimits)
+    .set({
+      count: sql`case when ${emailOtpRateLimits.count} > 0 then ${emailOtpRateLimits.count} - 1 else 0 end`,
+    })
+    .where(eq(emailOtpRateLimits.key, key));
+}
+
 async function consumeRateLimit(
   db: AuthDb,
   key: string,
@@ -325,19 +334,21 @@ export async function ensureConfiguredOwnerAccess(
     return { activated: false };
   }
   const permissions = JSON.stringify(getPermissionsForRole("owner"));
-  await db.insert(staffMembers).values({
-    id: crypto.randomUUID(),
-    invitedBy: null,
-    isActive: true,
-    permissions,
-    role: "owner",
-    title: null,
-    userId: user.id,
-  });
-  await db
-    .update(userTable)
-    .set({ emailVerified: true, role: "admin" })
-    .where(eq(userTable.id, user.id));
+  await db.batch([
+    db.insert(staffMembers).values({
+      id: crypto.randomUUID(),
+      invitedBy: null,
+      isActive: true,
+      permissions,
+      role: "owner",
+      title: null,
+      userId: user.id,
+    }),
+    db
+      .update(userTable)
+      .set({ emailVerified: true, role: "admin" })
+      .where(eq(userTable.id, user.id)),
+  ]);
   try {
     await db.insert(auditLog).values({
       action: "owner.auto_activated",
@@ -401,28 +412,8 @@ export const requestOtp = createAuthEndpoint(
       });
     }
 
-    await pruneStaleOtpState(db, now);
-
-    const emailLimit = await consumeRateLimit(
-      db,
-      `request:email:${email}`,
-      OTP_MAX_REQUESTS_PER_EMAIL,
-      OTP_REQUEST_WINDOW_SECONDS,
-      now
-    );
-    const ipLimit = await consumeRateLimit(
-      db,
-      `request:ip:${ip}`,
-      OTP_MAX_REQUESTS_PER_IP,
-      OTP_REQUEST_WINDOW_SECONDS,
-      now
-    );
-    if (!emailLimit.allowed || !ipLimit.allowed) {
-      throw APIError.from("TOO_MANY_REQUESTS", {
-        code: "OTP_RATE_LIMITED",
-        message: "Too many code requests. Please try again later.",
-      });
-    }
+    // Check the short resend cooldown before touching the daily request
+    // budgets so retrying during the cooldown does not burn the window.
     const cooldown = await reserveCooldown(db, email, now);
     if (!cooldown.allowed) {
       throw APIError.from("TOO_MANY_REQUESTS", {
@@ -430,6 +421,33 @@ export const requestOtp = createAuthEndpoint(
         message: `Please wait ${cooldown.retryAfterSeconds} seconds before requesting another code.`,
       });
     }
+    const emailKey = `request:email:${email}`;
+    const ipKey = `request:ip:${ip}`;
+    const emailLimit = await consumeRateLimit(
+      db,
+      emailKey,
+      OTP_MAX_REQUESTS_PER_EMAIL,
+      OTP_REQUEST_WINDOW_SECONDS,
+      now
+    );
+    const ipLimit = await consumeRateLimit(
+      db,
+      ipKey,
+      OTP_MAX_REQUESTS_PER_IP,
+      OTP_REQUEST_WINDOW_SECONDS,
+      now
+    );
+    if (!emailLimit.allowed || !ipLimit.allowed) {
+      await db.batch([
+        decrementRateLimit(db, emailKey),
+        decrementRateLimit(db, ipKey),
+      ]);
+      throw APIError.from("TOO_MANY_REQUESTS", {
+        code: "OTP_RATE_LIMITED",
+        message: "Too many code requests. Please try again later.",
+      });
+    }
+    await pruneStaleOtpState(db, now);
 
     const existing = await ctx.context.internalAdapter.findUserByEmail(email);
     const blocked =
@@ -475,10 +493,14 @@ export const requestOtp = createAuthEndpoint(
         // Never log the code or the message HTML. Discard the undelivered
         // code and release the cooldown so the user can retry immediately.
         console.error("OTP email delivery failed");
-        await db.delete(emailOtpCodes).where(eq(emailOtpCodes.id, codeId));
-        await db
-          .delete(emailOtpRateLimits)
-          .where(eq(emailOtpRateLimits.key, `cooldown:${email}`));
+        await db.batch([
+          db.delete(emailOtpCodes).where(eq(emailOtpCodes.id, codeId)),
+          db
+            .delete(emailOtpRateLimits)
+            .where(eq(emailOtpRateLimits.key, `cooldown:${email}`)),
+          decrementRateLimit(db, emailKey),
+          decrementRateLimit(db, ipKey),
+        ]);
         throw APIError.from("SERVICE_UNAVAILABLE", {
           code: "OTP_DELIVERY_UNAVAILABLE",
           message:
@@ -547,8 +569,8 @@ export const verifyOtp = createAuthEndpoint(
     const db = createDb() as AuthDb;
     const ip = getClientIp(ctx.headers);
 
-    await pruneStaleOtpState(db, now);
     await assertVerifyAllowed(db, email, ip, now);
+    await pruneStaleOtpState(db, now);
 
     const existing = await ctx.context.internalAdapter.findUserByEmail(email);
     if ((existing?.user as OtpUserLike | undefined)?.banned === true) {

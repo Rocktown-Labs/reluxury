@@ -52,9 +52,12 @@ export function createAuth() {
               email: user.email,
               id: user.id,
             });
-          } catch {
+          } catch (error) {
             // Never block a completed OAuth callback on provisioning.
-            console.error("Owner auto-provisioning failed during OAuth");
+            console.error(
+              "Owner auto-provisioning failed during OAuth",
+              error instanceof Error ? error.message : "unknown error"
+            );
           }
         }
       }),

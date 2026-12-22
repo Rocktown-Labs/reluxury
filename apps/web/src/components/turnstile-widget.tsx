@@ -72,13 +72,13 @@ function loadTurnstileScript(): Promise<boolean> {
     `script[src="${TURNSTILE_SCRIPT_SRC}"]`
   );
   if (existing) {
-    const settledWithoutApi =
+    const previousLoadSettled =
       existing.dataset.reluxuryTurnstileFailed === "true" ||
       existing.dataset.reluxuryTurnstileLoaded === "true";
-    if (!settledWithoutApi) {
+    if (!previousLoadSettled) {
       return waitForTurnstileScript(existing);
     }
-    // A previous load failed or finished without initializing the API; drop
+    // A previous load failed, or the API vanished after a prior load; drop
     // the stale tag so this mount can retry with a fresh script.
     existing.remove();
   }

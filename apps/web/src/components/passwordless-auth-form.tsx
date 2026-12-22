@@ -232,6 +232,27 @@ export default function PasswordlessAuthForm({
     return <Loader />;
   }
 
+  const captchaField = (
+    <>
+      <TurnstileWidget
+        key={captchaKey}
+        action="login"
+        onError={handleTurnstileError}
+        onExpire={handleTurnstileExpire}
+        onToken={handleTurnstileToken}
+        resetKey={captchaKey}
+      />
+      {captchaError ? (
+        <>
+          <p className="text-center text-xs text-destructive">{captchaError}</p>
+          <Button type="button" variant="link" size="sm" onClick={resetCaptcha}>
+            Retry check
+          </Button>
+        </>
+      ) : null}
+    </>
+  );
+
   return (
     <div className="mx-auto mt-10 w-full max-w-md p-6">
       <h1 className="mb-2 text-center text-3xl font-bold">
@@ -279,29 +300,7 @@ export default function PasswordlessAuthForm({
                 placeholder="you@example.com"
               />
             </div>
-            <TurnstileWidget
-              key={captchaKey}
-              action="login"
-              onError={handleTurnstileError}
-              onExpire={handleTurnstileExpire}
-              onToken={handleTurnstileToken}
-              resetKey={captchaKey}
-            />
-            {captchaError ? (
-              <>
-                <p className="text-center text-xs text-destructive">
-                  {captchaError}
-                </p>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="sm"
-                  onClick={resetCaptcha}
-                >
-                  Retry check
-                </Button>
-              </>
-            ) : null}
+            {captchaField}
             <Button
               type="submit"
               className="w-full"
@@ -348,29 +347,7 @@ export default function PasswordlessAuthForm({
             <p className="text-center text-xs text-muted-foreground">
               Need a new code? Complete the check below, then resend.
             </p>
-            <TurnstileWidget
-              key={captchaKey}
-              action="login"
-              onError={handleTurnstileError}
-              onExpire={handleTurnstileExpire}
-              onToken={handleTurnstileToken}
-              resetKey={captchaKey}
-            />
-            {captchaError ? (
-              <>
-                <p className="text-center text-xs text-destructive">
-                  {captchaError}
-                </p>
-                <Button
-                  type="button"
-                  variant="link"
-                  size="sm"
-                  onClick={resetCaptcha}
-                >
-                  Retry check
-                </Button>
-              </>
-            ) : null}
+            {captchaField}
             <Button
               type="button"
               variant="link"
