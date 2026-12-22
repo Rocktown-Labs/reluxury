@@ -38,7 +38,7 @@ interface VerifyOtpResponse {
 
 interface AuthFetchResult<T> {
   data: T | null;
-  error: { message?: string } | null;
+  error: { code?: string; message?: string } | null;
 }
 
 async function readAuthResponse<T>(
@@ -124,10 +124,6 @@ export default function PasswordlessAuthForm({
     if (isResend && cooldownRemaining > 0) {
       return;
     }
-    if (!turnstileToken) {
-      toast.error("Complete the verification check first");
-      return;
-    }
     setIsSending(true);
     try {
       const result = await readAuthResponse<RequestOtpResponse>(
@@ -140,10 +136,15 @@ export default function PasswordlessAuthForm({
         })
       );
       if (result.error || !result.data?.ok) {
-        toast.error(
-          result.error?.message || "Could not send a code. Please try again."
-        );
+        const captchaFailed = result.error?.code === "CAPTCHA_FAILED";
+        const errorMessage = captchaFailed
+          ? "Complete the verification check, then try again."
+          : result.error?.message || "Could not send a code. Please try again.";
         resetCaptcha();
+        if (captchaFailed) {
+          setCaptchaError(errorMessage);
+        }
+        toast.error(errorMessage);
         return;
       }
       setEmail(normalizedEmail);
@@ -304,7 +305,7 @@ export default function PasswordlessAuthForm({
             <Button
               type="submit"
               className="w-full"
-              disabled={isSending || !email.trim() || !turnstileToken}
+              disabled={isSending || !email.trim()}
             >
               {isSending ? "Sending..." : "Email me a code"}
             </Button>
@@ -373,7 +374,7 @@ export default function PasswordlessAuthForm({
             <Button
               type="button"
               variant="link"
-              disabled={isSending || cooldownRemaining > 0 || !turnstileToken}
+              disabled={isSending || cooldownRemaining > 0}
               onClick={() => void requestCode(true)}
             >
               {resendLabel}
