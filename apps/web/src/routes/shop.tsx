@@ -203,7 +203,8 @@ function ShopComponent() {
               </SheetTrigger>
               <SheetContent
                 side="right"
-                className="w-[300px] bg-card border-gold/10"
+                ariaLabel="Shop filters"
+                className="h-dvh min-h-dvh w-[min(20rem,85vw)] overflow-y-auto overscroll-contain bg-card border-gold/10"
               >
                 <FiltersPanel
                   search={search}

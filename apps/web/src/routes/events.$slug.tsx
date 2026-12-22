@@ -44,11 +44,9 @@ function EventDetailComponent() {
   const endDate = event.endDate ? new Date(event.endDate) : null;
   const isUpcoming = isUpcomingWorkshop(event.startDate);
 
-  let registerButtonText: string;
+  let registerButtonText = "Add to Cart to Register";
   if (isAdding) {
     registerButtonText = "Adding...";
-  } else {
-    registerButtonText = "Add to Cart to Register";
   }
 
   const handleAddToCart = async () => {

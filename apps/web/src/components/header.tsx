@@ -7,7 +7,7 @@ import {
 } from "@reluxury/ui/components/sheet";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ShoppingBag, Menu } from "lucide-react";
+import { ShoppingBag, Menu, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { getCart } from "@/functions/cart";
@@ -66,41 +66,76 @@ export default function Header() {
         <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
           <SheetTrigger asChild>
             <Button
+              type="button"
               variant="ghost"
               size="icon"
-              className="lg:hidden text-foreground hover:text-gold"
+              aria-label="Open menu"
+              aria-controls="mobile-navigation"
+              className="lg:hidden -ml-2 h-11 w-11 text-foreground hover:text-gold"
             >
-              <Menu className="h-5 w-5" />
-              <span className="sr-only">Toggle menu</span>
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </Button>
           </SheetTrigger>
           <SheetContent
             side="left"
-            className="w-[300px] border-gold/10 bg-background shadow-2xl shadow-black/80"
+            id="mobile-navigation"
+            ariaLabel="Mobile navigation"
+            className="h-dvh min-h-dvh w-[min(20rem,85vw)] max-w-[20rem] overflow-y-auto overscroll-contain border-r border-gold/15 bg-background p-0 text-foreground shadow-2xl shadow-black/80 sm:max-w-[20rem]"
           >
-            <div className="flex flex-col gap-6 mt-8">
-              <Link
-                to="/"
-                className="flex items-center"
-                onClick={() => setMobileOpen(false)}
+            <div className="flex min-h-full flex-col">
+              <div className="flex min-h-16 items-center border-b border-gold/10 px-6">
+                <Link
+                  to="/"
+                  className="flex min-h-11 items-center"
+                  onClick={() => setMobileOpen(false)}
+                >
+                  <span className="font-display text-2xl font-semibold tracking-[0.15em] text-gold">
+                    ReLUXURY
+                  </span>
+                </Link>
+              </div>
+
+              <nav
+                aria-label="Mobile primary"
+                className="flex flex-col gap-1 px-3 py-4"
               >
-                <span className="font-display text-2xl font-semibold tracking-wide text-gold">
-                  ReLUXURY
-                </span>
-              </Link>
-              <nav className="flex flex-col gap-4">
                 {NAV_LINKS.map(({ to, label }) => (
                   <Link
                     key={to}
                     to={to}
                     onClick={() => setMobileOpen(false)}
-                    className="text-lg font-medium text-foreground/80 hover:text-gold transition-colors"
-                    activeProps={{ className: "text-gold" }}
+                    className="flex min-h-12 items-center rounded-lg px-3 text-lg font-medium text-foreground/85 transition-colors hover:bg-gold/10 hover:text-gold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                    activeProps={{
+                      className: "bg-gold/10 text-gold",
+                    }}
                   >
                     {label}
                   </Link>
                 ))}
               </nav>
+
+              <div className="mt-auto space-y-3 border-t border-gold/10 px-6 py-6">
+                <Link
+                  to="/shop"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex min-h-11 items-center justify-between gap-2 text-sm font-medium text-gold transition-colors hover:text-gold-light"
+                >
+                  Shop the Collection
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+                <Link
+                  to="/cart"
+                  onClick={() => setMobileOpen(false)}
+                  className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-gold"
+                >
+                  <ShoppingBag className="h-4 w-4" />
+                  View Cart{cartCount > 0 ? ` (${cartCount})` : ""}
+                </Link>
+                <p className="text-xs leading-relaxed text-muted-foreground/80">
+                  Curated pre-loved luxury, expert alterations, and hands-on
+                  workshops.
+                </p>
+              </div>
             </div>
           </SheetContent>
         </Sheet>
