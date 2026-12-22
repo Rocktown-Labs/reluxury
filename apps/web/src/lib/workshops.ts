@@ -1,3 +1,5 @@
+export const WORKSHOP_PRODUCT_CATEGORY_ID = "cat-workshops";
+
 type DateInput = Date | number | string | null | undefined;
 
 export const getDateValue = (value: DateInput): number | null => {
@@ -37,6 +39,23 @@ export function reservedSeats(
 ) {
   return registrations.reduce(
     (total, reg) => total + (reg.status === "cancelled" ? 0 : reg.seats),
+    0
+  );
+}
+
+export function paidSeats(
+  registrations: {
+    paymentStatus: string;
+    seats: number;
+    status: string;
+  }[] = []
+) {
+  return registrations.reduce(
+    (total, reg) =>
+      total +
+      (reg.status === "cancelled" || reg.paymentStatus !== "paid"
+        ? 0
+        : reg.seats),
     0
   );
 }

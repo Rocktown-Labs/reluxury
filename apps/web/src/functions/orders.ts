@@ -1,5 +1,5 @@
 /* oxlint-disable complexity */
-import { createDb, readBusinessContact } from "@reluxury/db";
+import { createDb } from "@reluxury/db";
 import {
   orders,
   orderItems,
@@ -8,28 +8,33 @@ import {
   eventRegistrations,
   consignmentItems,
 } from "@reluxury/db/schema";
-import { env } from "@reluxury/env/server";
-import {
-  EMAIL_FROM,
-  orderConfirmationHtml,
-  sendViaResend,
-  workshopConfirmHtml,
-} from "@reluxury/transactional";
 import { createServerFn } from "@tanstack/react-start";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { notifyAdmin } from "@/lib/admin-notify";
 import { consignmentSaleBlockForItem } from "@/lib/consignment-store";
 import { requireDb } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { isNewlyLowStock, readLowStockThreshold } from "@/lib/inventory";
+import {
+  captureLowStockNotifications,
+  markOrderPaid,
+  releaseExpiredOrderReservations,
+  releaseOrderReservation,
+} from "@/lib/payments";
 import {
   normalizePhoneToMasked,
   optionalFlexiblePhoneSchema,
 } from "@/lib/phone";
 import { shippo } from "@/lib/shippo";
 import type { ShippoRate } from "@/lib/shippo";
+import {
+  buildStripeCheckoutLineItems,
+  createStripeCheckoutSession,
+  getStripeAppUrl,
+  isStripeConfigured,
+} from "@/lib/stripe";
+import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 import { authMiddleware } from "@/middleware/auth";
 
 const orderInputSchema = z.object({
@@ -201,6 +206,218 @@ export const getCheckoutShippingRates = createServerFn({ method: "POST" })
     return { messages: [], rates, success: true };
   });
 
+// Stripe requires expires_at to be at least 30 minutes in the future; keep a
+// small buffer so request latency cannot push the session under the minimum.
+const STRIPE_CHECKOUT_TTL_MS = 32 * 60 * 1000;
+
+async function resolveServerShippingCost(
+  cart: Awaited<ReturnType<typeof getCheckoutCart>>,
+  data: z.infer<typeof orderInputSchema>
+): Promise<number> {
+  if (data.deliveryMethod !== "shipping") {
+    return 0;
+  }
+  if (!data.shippingAddress || !data.selectedShippingRate) {
+    throw new Error("Shipping address and rate are required");
+  }
+  const address = {
+    city: data.shippingAddress.city,
+    country: "US",
+    email: data.shippingAddress.email,
+    name: data.shippingAddress.name,
+    phone: data.shippingAddress.phone,
+    state: data.shippingAddress.state,
+    street1: data.shippingAddress.address,
+    zip: data.shippingAddress.zip,
+  };
+  const rates = await shippo.getRates(address, {
+    ...DEFAULT_PACKAGE_DIMENSIONS,
+    weight: getCartWeightOz(cart),
+  });
+  const matched = rates.find(
+    (rate) =>
+      rate.provider === data.selectedShippingRate?.provider &&
+      rate.servicelevel.name === data.selectedShippingRate?.servicelevelName
+  );
+  if (!matched) {
+    throw new Error("Selected shipping rate is no longer available");
+  }
+  const amount = Number(matched.amount);
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error("Invalid shipping rate");
+  }
+  return amount;
+}
+
+async function startCheckoutSessionForOrder(
+  db: AppDb,
+  order: typeof orders.$inferSelect,
+  input: { checkoutKey: string; userId: string | null }
+): Promise<{ checkoutUrl: string; orderId: string; orderNumber: string }> {
+  if (!isStripeConfigured()) {
+    throw new Error("Stripe Checkout is not configured for this environment");
+  }
+  const items = await db.query.orderItems.findMany({
+    where: eq(orderItems.orderId, order.id),
+  });
+  const storedExpiryMs = order.stripeCheckoutExpiresAt?.getTime() ?? 0;
+  // Stripe rejects expires_at under 30 minutes, so a lapsed session must be
+  // extended instead of replaying the stale stored timestamp.
+  const expiresAtSeconds = Math.floor(
+    Math.max(storedExpiryMs, Date.now() + STRIPE_CHECKOUT_TTL_MS) / 1000
+  );
+  const session = await createStripeCheckoutSession({
+    appUrl: getStripeAppUrl(),
+    customerEmail: order.email,
+    expiresAtSeconds,
+    idempotencyKey: `checkout-session:${order.id}:${expiresAtSeconds}`,
+    lineItems: buildStripeCheckoutLineItems({
+      items: items.map((item) => ({
+        price: item.price,
+        quantity: item.quantity,
+        title: item.title,
+      })),
+      shippingCost: order.shippingCost,
+    }),
+    metadata: {
+      checkoutKey: input.checkoutKey,
+      userId: input.userId ?? "",
+    },
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+  });
+  if (!session.url) {
+    throw new Error("Stripe Checkout did not return a payment URL");
+  }
+  const [updated] = await db
+    .update(orders)
+    .set({
+      stripeCheckoutExpiresAt: new Date(session.expires_at * 1000),
+      stripeCheckoutSessionId: session.id,
+      stripeCheckoutUrl: session.url,
+    })
+    .where(
+      and(
+        eq(orders.id, order.id),
+        eq(orders.reservationStatus, "reserved"),
+        inArray(orders.paymentStatus, ["unpaid", "failed", "cancelled"])
+      )
+    )
+    .returning();
+  const latest = await db.query.orders.findFirst({
+    where: eq(orders.id, order.id),
+  });
+  if (
+    latest &&
+    (latest.paymentStatus === "paid" ||
+      latest.paymentStatus === "partially_refunded" ||
+      latest.paymentStatus === "refunded")
+  ) {
+    return {
+      checkoutUrl: "",
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+    };
+  }
+  if (!updated) {
+    throw new Error(
+      "Checkout session expired. Refresh checkout to start a new order."
+    );
+  }
+  return {
+    checkoutUrl: session.url,
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+  };
+}
+
+interface CheckoutResolution {
+  checkoutUrl?: string;
+  orderId: string;
+  orderNumber: string;
+}
+
+async function tryCaptureLowStock(
+  db: AppDb,
+  orderId: string,
+  alerts: { quantity: number; title: string }[] | undefined
+) {
+  if (!alerts || alerts.length === 0) {
+    return;
+  }
+  try {
+    await captureLowStockNotifications(db, orderId, alerts);
+  } catch (error) {
+    console.error("Failed to capture low stock notification", error);
+  }
+}
+
+async function resolveExistingOrderCheckout(
+  db: AppDb,
+  order: typeof orders.$inferSelect,
+  input: {
+    checkoutKey: string;
+    lowStockAlerts?: { quantity: number; title: string }[];
+    userId: string | null;
+  }
+): Promise<CheckoutResolution> {
+  if (
+    order.paymentStatus === "paid" ||
+    order.paymentStatus === "partially_refunded" ||
+    order.paymentStatus === "refunded"
+  ) {
+    return { orderId: order.id, orderNumber: order.orderNumber };
+  }
+  if (order.total <= 0) {
+    const paid = await markOrderPaid(db, {
+      amountTotalCents: 0,
+      orderId: order.id,
+    });
+    await tryCaptureLowStock(db, order.id, input.lowStockAlerts);
+    return {
+      orderId: order.id,
+      orderNumber: paid?.orderNumber ?? order.orderNumber,
+    };
+  }
+  if (
+    order.reservationStatus === "reserved" &&
+    (order.paymentStatus === "unpaid" ||
+      order.paymentStatus === "failed" ||
+      order.paymentStatus === "cancelled")
+  ) {
+    if (
+      order.stripeCheckoutUrl &&
+      order.stripeCheckoutExpiresAt &&
+      order.stripeCheckoutExpiresAt.getTime() > Date.now()
+    ) {
+      return {
+        checkoutUrl: order.stripeCheckoutUrl,
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+      };
+    }
+    try {
+      const started = await startCheckoutSessionForOrder(db, order, input);
+      await tryCaptureLowStock(db, order.id, input.lowStockAlerts);
+      if (started.checkoutUrl) {
+        return started;
+      }
+      return { orderId: order.id, orderNumber: order.orderNumber };
+    } catch (error) {
+      await releaseOrderReservation(db, order.id, {
+        failureReason: "Could not start Stripe Checkout",
+        paymentStatus: "cancelled",
+      });
+      throw error instanceof Error
+        ? error
+        : new Error("Could not start Stripe Checkout");
+    }
+  }
+  throw new Error(
+    "Checkout session expired. Refresh checkout to start a new order."
+  );
+}
+
 export const createOrder = createServerFn({ method: "POST" })
   .inputValidator(orderInputSchema)
   .middleware([authMiddleware])
@@ -221,29 +438,30 @@ export const createOrder = createServerFn({ method: "POST" })
     const orderId = Array.from(new Uint8Array(digest), (n) =>
       n.toString(16).padStart(2, "0")
     ).join("");
-    const lookup = () =>
-      db.query.orders.findFirst({
-        columns: { orderNumber: true },
-        where: eq(orders.id, orderId),
-      });
-    const prior = await lookup();
-    if (prior) {
-      return { orderId, orderNumber: prior.orderNumber };
-    }
-    const cart = await getCheckoutCart(db, userId, data.guestItems);
 
+    await releaseExpiredOrderReservations(db);
+
+    const prior = await db.query.orders.findFirst({
+      where: eq(orders.id, orderId),
+    });
+    if (prior) {
+      return resolveExistingOrderCheckout(db, prior, {
+        checkoutKey: data.checkoutKey,
+        userId,
+      });
+    }
+
+    const cart = await getCheckoutCart(db, userId, data.guestItems);
     if (cart.length === 0) {
-      const completed = await lookup();
-      if (completed) {
-        return { orderId, orderNumber: completed.orderNumber };
-      }
       throw new Error("Cart is empty");
     }
 
     // Workshop seats are tied to an account — no guest workshop checkout
     if (
       !userId &&
-      cart.some((item) => item.product.categoryId === "cat-workshops")
+      cart.some(
+        (item) => item.product.categoryId === WORKSHOP_PRODUCT_CATEGORY_ID
+      )
     ) {
       throw new Error("Sign in to register for workshops");
     }
@@ -279,8 +497,6 @@ export const createOrder = createServerFn({ method: "POST" })
 
     // Claim each linked listed consignment item atomically before the order is
     // committed so concurrent orders or in-store sales cannot double-sell it.
-    // The order id is linked later in the same batch as the order insert so the
-    // foreign key is satisfied when D1 enforces it immediately.
     const claimedConsignmentIds: string[] = [];
     for (const linkedItem of linkedItems) {
       if (linkedItem.status !== "listed") {
@@ -312,14 +528,17 @@ export const createOrder = createServerFn({ method: "POST" })
       subtotal += price * item.quantity;
     }
 
-    const shippingCost =
-      data.deliveryMethod === "shipping"
-        ? Number(data.selectedShippingRate?.amount ?? 9.99)
-        : 0;
+    let shippingCost = 0;
+    try {
+      shippingCost = await resolveServerShippingCost(cart, data);
+    } catch (error) {
+      await releaseConsignmentClaims(db, claimedConsignmentIds);
+      throw error;
+    }
     const total = subtotal + shippingCost;
-
     const orderNumber = `RLX-${orderId.slice(0, 16).toUpperCase()}`;
-
+    const checkoutExpiresAt = new Date(Date.now() + STRIPE_CHECKOUT_TTL_MS);
+    const lowStockThreshold = await readLowStockThreshold(db);
     const lowStockAlerts: { quantity: number; title: string }[] = [];
 
     const insertOrder = db.insert(orders).values({
@@ -332,7 +551,9 @@ export const createOrder = createServerFn({ method: "POST" })
         ? `Selected shipping: ${data.selectedShippingRate.provider} ${data.selectedShippingRate.servicelevelName} (${data.selectedShippingRate.objectId})`
         : null,
       orderNumber,
+      paymentStatus: "unpaid",
       phone: normalizePhoneToMasked(data.phone) ?? null,
+      reservationStatus: "reserved",
       shippingAddress: data.shippingAddress
         ? JSON.stringify({
             ...data.shippingAddress,
@@ -342,6 +563,7 @@ export const createOrder = createServerFn({ method: "POST" })
       shippingCost,
       shippoShipmentId: data.selectedShippingRate?.shipmentObjectId ?? null,
       status: "pending",
+      stripeCheckoutExpiresAt: total > 0 ? checkoutExpiresAt : null,
       subtotal,
       tax: 0,
       total,
@@ -354,10 +576,9 @@ export const createOrder = createServerFn({ method: "POST" })
         throw new Error("Invalid quantity");
       }
       const price = item.product.salePrice ?? item.product.price;
-      // The same persisted cart line can only be consumed once across tabs.
       writes.push(
         db.insert(orderItems).values({
-          id: item.cartId ?? crypto.randomUUID(),
+          id: crypto.randomUUID(),
           orderId,
           price,
           productId: item.productId,
@@ -368,8 +589,8 @@ export const createOrder = createServerFn({ method: "POST" })
       );
 
       const remaining = item.product.quantity - item.quantity;
-      // Registration triggers maintain the workshop product on every booking path.
-      if (item.product.categoryId !== "cat-workshops") {
+      // Registrations (and their triggers) maintain workshop product stock.
+      if (item.product.categoryId !== WORKSHOP_PRODUCT_CATEGORY_ID) {
         writes.push(
           db
             .update(products)
@@ -378,11 +599,7 @@ export const createOrder = createServerFn({ method: "POST" })
         );
       }
       if (
-        isNewlyLowStock(
-          item.product.quantity,
-          remaining,
-          await readLowStockThreshold(db)
-        )
+        isNewlyLowStock(item.product.quantity, remaining, lowStockThreshold)
       ) {
         lowStockAlerts.push({
           quantity: remaining,
@@ -390,26 +607,18 @@ export const createOrder = createServerFn({ method: "POST" })
         });
       }
 
-      // If it is a workshop product, automatically register the user for it
-      if (item.product.categoryId === "cat-workshops" && userId) {
+      // Workshop seats are held as pending_payment until Stripe confirms.
+      if (item.product.categoryId === WORKSHOP_PRODUCT_CATEGORY_ID && userId) {
         writes.push(
           db.insert(eventRegistrations).values({
             eventId: item.productId,
             id: crypto.randomUUID(),
-            paymentStatus: "paid",
+            orderId,
+            paymentStatus: "pending",
             seats: item.quantity,
-            status: "registered",
+            status: "pending_payment",
             userId,
           })
-        );
-      }
-      if (userId && item.cartId) {
-        writes.push(
-          db
-            .delete(cartItems)
-            .where(
-              and(eq(cartItems.userId, userId), eq(cartItems.id, item.cartId))
-            )
         );
       }
     }
@@ -426,76 +635,34 @@ export const createOrder = createServerFn({ method: "POST" })
           )
       );
     }
+
     try {
       await database.batch([insertOrder, ...writes]);
     } catch (error) {
-      const committed = await lookup();
+      const committed = await db.query.orders.findFirst({
+        where: eq(orders.id, orderId),
+      });
       if (committed) {
-        return { orderId, orderNumber: committed.orderNumber };
+        return resolveExistingOrderCheckout(db, committed, {
+          checkoutKey: data.checkoutKey,
+          userId,
+        });
       }
       await releaseConsignmentClaims(db, claimedConsignmentIds);
       throw error;
     }
-    const itemsForEmail = cart.map((item) => ({
-      price: item.product.salePrice ?? item.product.price,
-      quantity: item.quantity,
-      title: item.product.title,
-    }));
-    try {
-      const business = await readBusinessContact();
-      await sendViaResend({
-        apiKey: env.RESEND_API_KEY ?? "",
-        from: EMAIL_FROM.orders,
-        html: orderConfirmationHtml({
-          business,
-          customerName: data.name,
-          deliveryMethod: data.deliveryMethod,
-          items: itemsForEmail,
-          orderNumber,
-          total,
-        }),
-        subject: `Order ${orderNumber} confirmed — ReLUXURY`,
-        to: data.email,
-      });
-      // Workshop confirmation for free/paid workshop items (logged-in users)
-      if (userId) {
-        for (const item of cart) {
-          if (item.product.categoryId === "cat-workshops") {
-            await sendViaResend({
-              apiKey: env.RESEND_API_KEY ?? "",
-              from: EMAIL_FROM.workshops,
-              html: workshopConfirmHtml({
-                attendeeName: data.name,
-                business,
-                startDate: "See dashboard for date/time",
-                title: item.product.title,
-              }),
-              subject: `You're registered — ${item.product.title}`,
-              to: data.email,
-            });
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Transactional email failed", error);
-    }
 
-    try {
-      await notifyAdmin(
-        `New order ${orderNumber} — $${total.toFixed(2)}`,
-        `<div style="font-family:sans-serif"><h2>New order ${orderNumber}</h2><p>${data.name} (${data.email}) placed a ${data.deliveryMethod} order totaling $${total.toFixed(2)}.</p><p>${itemsForEmail.map((i) => `${i.quantity} × ${i.title}`).join("<br/>")}</p></div>`
-      );
-
-      if (lowStockAlerts.length > 0) {
-        await notifyAdmin(
-          `Low stock alert — ${lowStockAlerts.length} product(s)`,
-          `<div style="font-family:sans-serif"><h2>Low stock after order ${orderNumber}</h2><p>${lowStockAlerts.map((alert) => `${alert.title}: ${alert.quantity} left`).join("<br/>")}</p></div>`
-        );
-      }
-    } catch (error) {
-      console.error("Admin notification failed", error);
+    const createdOrder = await db.query.orders.findFirst({
+      where: eq(orders.id, orderId),
+    });
+    if (!createdOrder) {
+      throw new Error("Order could not be created");
     }
-    return { orderId, orderNumber };
+    return resolveExistingOrderCheckout(db, createdOrder, {
+      checkoutKey: data.checkoutKey,
+      lowStockAlerts,
+      userId,
+    });
   });
 
 export const getOrders = createServerFn({ method: "GET" })

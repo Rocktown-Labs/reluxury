@@ -34,6 +34,8 @@ jobs:
           cat > packages/infra/.env <<EOF
           BETTER_AUTH_SECRET=${{ secrets.BETTER_AUTH_SECRET }}
           RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}
+          STRIPE_SECRET_KEY=${{ github.event_name != 'pull_request' && secrets.STRIPE_SECRET_KEY || '' }}
+          STRIPE_WEBHOOK_SECRET=${{ github.event_name != 'pull_request' && secrets.STRIPE_WEBHOOK_SECRET || '' }}
           GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
           RADAR_SECRET_KEY=${{ secrets.RADAR_SECRET_KEY }}
           TURNSTILE_SECRET_KEY=${{ secrets.TURNSTILE_SECRET_KEY }}
@@ -52,6 +54,8 @@ jobs:
           ADMIN_EMAILS: "${{ secrets.ADMIN_EMAILS }}"
           RESEND_API_KEY: "${{ secrets.RESEND_API_KEY }}"
           RESEND_WEBHOOK_SECRET: "${{ secrets.RESEND_WEBHOOK_SECRET }}"
+          STRIPE_SECRET_KEY: "${{ github.event_name != 'pull_request' && secrets.STRIPE_SECRET_KEY || '' }}"
+          STRIPE_WEBHOOK_SECRET: "${{ github.event_name != 'pull_request' && secrets.STRIPE_WEBHOOK_SECRET || '' }}"
           GOOGLE_CLIENT_ID: "${{ secrets.GOOGLE_CLIENT_ID }}"
           GOOGLE_CLIENT_SECRET: "${{ secrets.GOOGLE_CLIENT_SECRET }}"
           RADAR_SECRET_KEY: "${{ secrets.RADAR_SECRET_KEY }}"

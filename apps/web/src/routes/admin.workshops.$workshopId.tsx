@@ -23,7 +23,7 @@ import {
 
 import { adminEventByIdQueryOptions } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
-import { reservedSeats } from "@/lib/workshops";
+import { paidSeats, reservedSeats } from "@/lib/workshops";
 
 export const Route = createFileRoute("/admin/workshops/$workshopId")({
   component: AdminWorkshopDetailComponent,
@@ -61,6 +61,7 @@ function AdminWorkshopDetailComponent() {
   }
 
   const attendeesCount = reservedSeats(event.registrations);
+  const paidSeatsCount = paidSeats(event.registrations);
   const capacityPercent = event.capacity
     ? (attendeesCount / event.capacity) * 100
     : 0;
@@ -272,7 +273,7 @@ function AdminWorkshopDetailComponent() {
                 Class Revenue Generated
               </span>
               <p className="font-mono text-3xl font-light text-gold">
-                ${(attendeesCount * event.price).toFixed(2)}
+                ${(paidSeatsCount * event.price).toFixed(2)}
               </p>
               <p className="text-[10px] text-muted-foreground/60 leading-normal">
                 Excludes pending checkouts and free waivers.

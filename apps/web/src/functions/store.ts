@@ -29,8 +29,9 @@ import { z } from "zod";
 
 import { consignmentOnlineFilter } from "@/lib/consignment-store";
 import { requireDb } from "@/lib/db";
+import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 
-export const WORKSHOP_PRODUCT_CATEGORY_ID = "cat-workshops";
+export { WORKSHOP_PRODUCT_CATEGORY_ID };
 
 const catalogProductFilter = or(
   isNull(products.categoryId),

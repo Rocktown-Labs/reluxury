@@ -99,6 +99,13 @@
       "when": 1797896711976,
       "tag": "0013_consignment_quick_intake",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797900000000,
+      "tag": "0014_stripe_hosted_checkout",
+      "breakpoints": true
     }
   ]
 }

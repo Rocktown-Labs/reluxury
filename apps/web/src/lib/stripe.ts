@@ -1,0 +1,336 @@
+import { env } from "@reluxury/env/server";
+
+export const STRIPE_API_BASE = "https://api.stripe.com/v1";
+export const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
+
+export interface StripeCheckoutSession {
+  amount_total: number | null;
+  expires_at: number;
+  id: string;
+  metadata: Record<string, string> | null;
+  payment_intent: string | null;
+  payment_status: "paid" | "unpaid" | "no_payment_required";
+  status: "complete" | "expired" | "open";
+  url: string | null;
+}
+
+export interface StripeRefund {
+  amount: number;
+  charge: string | null;
+  id: string;
+  payment_intent: string | null;
+  status: string;
+}
+
+export interface StripeCheckoutLineItem {
+  quantity: number;
+  title: string;
+  unitAmountCents: number;
+}
+
+function runtimeEnv(): Record<string, string | undefined> {
+  return env as unknown as Record<string, string | undefined>;
+}
+
+export function getStripeSecretKey(): string {
+  return runtimeEnv().STRIPE_SECRET_KEY ?? "";
+}
+
+export function getStripeWebhookSecret(): string {
+  return runtimeEnv().STRIPE_WEBHOOK_SECRET ?? "";
+}
+
+export function getStripeAppUrl(): string {
+  const candidates = [
+    runtimeEnv().BETTER_AUTH_URL,
+    runtimeEnv().CORS_ORIGIN,
+    "http://localhost:3000",
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.length > 0) {
+      return candidate.replace(/\/+$/, "");
+    }
+  }
+  return "http://localhost:3000";
+}
+
+export function isStripeTestKey(key: string): boolean {
+  return key.startsWith("sk_test_") || key.startsWith("rk_test_");
+}
+
+export function isStripeConfigured(): boolean {
+  return isStripeTestKey(getStripeSecretKey());
+}
+
+/**
+ * This rollout is test-mode only. Refuse live keys before any Stripe request is
+ * made so a misconfigured deployment cannot charge real cards.
+ */
+export function assertStripeTestKey(key: string): void {
+  if (!isStripeTestKey(key)) {
+    throw new Error("Stripe test secret key is required");
+  }
+}
+
+export function toStripeForm(
+  fields: Record<string, string | number | boolean | undefined | null>
+): URLSearchParams {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined && value !== null) {
+      form.set(key, String(value));
+    }
+  }
+  return form;
+}
+
+export function buildStripeCheckoutLineItems(input: {
+  items: { price: number; quantity: number; title: string }[];
+  shippingCost: number;
+}): StripeCheckoutLineItem[] {
+  const lineItems = input.items.map((item) => ({
+    quantity: item.quantity,
+    title: item.title,
+    unitAmountCents: Math.round(item.price * 100),
+  }));
+  if (input.shippingCost > 0) {
+    lineItems.push({
+      quantity: 1,
+      title: "Shipping",
+      unitAmountCents: Math.round(input.shippingCost * 100),
+    });
+  }
+  return lineItems;
+}
+
+function appendLineItems(
+  form: URLSearchParams,
+  items: StripeCheckoutLineItem[]
+): void {
+  for (const [index, item] of items.entries()) {
+    form.set(`line_items[${index}][price_data][currency]`, "usd");
+    form.set(
+      `line_items[${index}][price_data][product_data][name]`,
+      item.title
+    );
+    form.set(
+      `line_items[${index}][price_data][unit_amount]`,
+      String(item.unitAmountCents)
+    );
+    form.set(`line_items[${index}][quantity]`, String(item.quantity));
+  }
+}
+
+async function stripeRequest<T>(
+  path: string,
+  input: {
+    body?: URLSearchParams;
+    idempotencyKey?: string;
+    method?: "GET" | "POST";
+  } = {}
+): Promise<T> {
+  const key = getStripeSecretKey();
+  if (!key) {
+    throw new Error("Stripe is not configured");
+  }
+  assertStripeTestKey(key);
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${key}`,
+  };
+  if (input.idempotencyKey) {
+    headers["Idempotency-Key"] = input.idempotencyKey;
+  }
+  if (input.body) {
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+  }
+
+  const response = await fetch(`${STRIPE_API_BASE}${path}`, {
+    body: input.body,
+    headers,
+    method: input.method ?? (input.body ? "POST" : "GET"),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = (await response.json().catch(() => ({}))) as {
+    error?: { message?: string };
+  };
+  if (!response.ok) {
+    throw new Error(
+      `Stripe request failed (${response.status}): ${
+        json.error?.message ?? "Unknown error"
+      }`
+    );
+  }
+  return json as T;
+}
+
+export async function createStripeCheckoutSession(input: {
+  appUrl: string;
+  customerEmail: string;
+  expiresAtSeconds?: number;
+  idempotencyKey: string;
+  lineItems: StripeCheckoutLineItem[];
+  metadata: Record<string, string>;
+  orderId: string;
+  orderNumber: string;
+}): Promise<StripeCheckoutSession> {
+  const baseUrl = input.appUrl.replace(/\/+$/, "");
+  const form = toStripeForm({
+    cancel_url: `${baseUrl}/checkout?canceled=1&orderId=${encodeURIComponent(
+      input.orderId
+    )}`,
+    client_reference_id: input.orderId,
+    customer_email: input.customerEmail,
+    expires_at:
+      input.expiresAtSeconds === undefined
+        ? undefined
+        : Math.max(
+            input.expiresAtSeconds,
+            Math.floor(Date.now() / 1000) + 31 * 60
+          ),
+    "metadata[orderId]": input.orderId,
+    "metadata[orderNumber]": input.orderNumber,
+    mode: "payment",
+    "payment_intent_data[metadata][orderId]": input.orderId,
+    "payment_intent_data[metadata][orderNumber]": input.orderNumber,
+    success_url: `${baseUrl}/checkout?success=1&orderId=${encodeURIComponent(
+      input.orderId
+    )}&session_id={CHECKOUT_SESSION_ID}`,
+  });
+  for (const [key, value] of Object.entries(input.metadata)) {
+    form.set(`metadata[${key}]`, value);
+  }
+  appendLineItems(form, input.lineItems);
+
+  return stripeRequest<StripeCheckoutSession>("/checkout/sessions", {
+    body: form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
+export async function retrieveStripeCheckoutSession(
+  sessionId: string
+): Promise<StripeCheckoutSession> {
+  return stripeRequest<StripeCheckoutSession>(
+    `/checkout/sessions/${encodeURIComponent(sessionId)}`
+  );
+}
+
+export async function createStripeRefund(input: {
+  amountCents?: number;
+  idempotencyKey: string;
+  orderId: string;
+  paymentIntentId: string;
+}): Promise<StripeRefund> {
+  const form = toStripeForm({
+    amount: input.amountCents,
+    "metadata[orderId]": input.orderId,
+    payment_intent: input.paymentIntentId,
+    reason: "requested_by_customer",
+  });
+  return stripeRequest<StripeRefund>("/refunds", {
+    body: form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
+export async function expireStripeCheckoutSession(
+  sessionId: string
+): Promise<StripeCheckoutSession> {
+  return stripeRequest<StripeCheckoutSession>(
+    `/checkout/sessions/${encodeURIComponent(sessionId)}/expire`,
+    { body: new URLSearchParams() }
+  );
+}
+
+function hexFromBytes(bytes: Uint8Array): string {
+  let result = "";
+  for (const byte of bytes) {
+    result += byte.toString(16).padStart(2, "0");
+  }
+  return result;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a.codePointAt(index) ?? 0;
+    const right = b.codePointAt(index) ?? 0;
+    diff += Math.abs(left - right);
+  }
+  return diff === 0;
+}
+
+export async function hmacSha256Hex(
+  secret: string,
+  payload: string
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret) as BufferSource,
+    { hash: "SHA-256", name: "HMAC" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(payload) as BufferSource
+  );
+  return hexFromBytes(new Uint8Array(signature));
+}
+
+export async function verifyStripeWebhookSignature(input: {
+  header: string | null;
+  nowMs?: number;
+  payload: string;
+  secret: string;
+  toleranceSeconds?: number;
+}): Promise<boolean> {
+  if (!input.secret || !input.header) {
+    return false;
+  }
+  const parts = input.header.split(",").map((part) => part.trim());
+  let timestamp = Number.NaN;
+  const signatures: string[] = [];
+  for (const part of parts) {
+    const [key, value] = part.split("=");
+    if (key === "t") {
+      timestamp = Number(value);
+    } else if (key === "v1" && value) {
+      signatures.push(value);
+    }
+  }
+  if (!Number.isInteger(timestamp) || signatures.length === 0) {
+    return false;
+  }
+  const nowSeconds = Math.floor((input.nowMs ?? Date.now()) / 1000);
+  const tolerance = input.toleranceSeconds ?? STRIPE_WEBHOOK_TOLERANCE_SECONDS;
+  if (Math.abs(nowSeconds - timestamp) > tolerance) {
+    return false;
+  }
+  const expected = await hmacSha256Hex(
+    input.secret,
+    `${timestamp}.${input.payload}`
+  );
+  return signatures.some((signature) =>
+    timingSafeEqualHex(signature, expected)
+  );
+}
+
+export async function signStripeWebhookPayload(input: {
+  payload: string;
+  secret: string;
+  timestamp?: number;
+}): Promise<string> {
+  const timestamp = input.timestamp ?? Math.floor(Date.now() / 1000);
+  const signature = await hmacSha256Hex(
+    input.secret,
+    `${timestamp}.${input.payload}`
+  );
+  return `t=${timestamp},v1=${signature}`;
+}
