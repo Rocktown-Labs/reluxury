@@ -305,6 +305,13 @@ export const cartItems = sqliteTable(
   (table) => [
     index("cart_items_user_idx").on(table.userId),
     index("cart_items_product_idx").on(table.productId),
+    // SQLite treats NULL sizes as distinct in unique indexes, so coalesce the
+    // nullable size to keep one row per (user, product, variant).
+    uniqueIndex("cart_items_user_product_size_unique").on(
+      table.userId,
+      table.productId,
+      sql`coalesce(${table.size}, '')`
+    ),
   ]
 );
 
@@ -318,6 +325,26 @@ export const cartItemsRelations = relations(cartItems, ({ one }) => ({
     references: [user.id],
   }),
 }));
+
+export const cartMerges = sqliteTable(
+  "cart_merges",
+  {
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    id: text("id").primaryKey(),
+    mergeToken: text("merge_token").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    uniqueIndex("cart_merges_user_token_unique").on(
+      table.userId,
+      table.mergeToken
+    ),
+  ]
+);
 
 export const events = sqliteTable(
   "events",

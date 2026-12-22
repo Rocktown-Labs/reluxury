@@ -11,6 +11,9 @@ config({ path: "../../apps/web/.env" });
 
 const PROD_DOMAIN = "reluxury.shop";
 
+const isProdStage = (stage: string) => stage === "prod";
+const appEnvFor = (isProd: boolean) => (isProd ? "production" : "development");
+
 // Physical names pinned to the v1 scheme ({app}-{id}-{stage}, worker name
 // explicit) so the first v2 deploy can adopt the live resources instead of
 // creating new ones. Deploy with `alchemy deploy --adopt` once.
@@ -41,7 +44,7 @@ export const OnboardingMedia = Cloudflare.R2.Bucket(
 export const Web = Cloudflare.Website.Vite(
   "web",
   Stack.useSync((stack) => {
-    const isProd = stack.stage === "prod";
+    const isProd = isProdStage(stack.stage);
     const isPreview =
       typeof stack.stage === "string" && stack.stage.startsWith("pr-");
     const previewDomain = `${stack.stage}.${PROD_DOMAIN}`;
@@ -77,6 +80,10 @@ export const Web = Cloudflare.Website.Vite(
         // value disables auto owner access entirely. Preview stages never
         // receive a real owner inbox, so no preview can grant owner access.
         ADMIN_EMAILS: isPreview ? "" : (process.env.ADMIN_EMAILS ?? ""),
+        APP_DOMAIN: PROD_DOMAIN,
+        // Explicit stage marker so production-only guards (Turnstile fail
+        // closed, hostname allowlist) never depend on the mail transport mode.
+        APP_ENV: appEnvFor(isProd),
         BETTER_AUTH_SECRET: Config.Redacted("BETTER_AUTH_SECRET"),
         BETTER_AUTH_URL: baseUrl,
         CORS_ORIGIN: isProd || isPreview ? baseUrl : Cloudflare.Worker.URL,

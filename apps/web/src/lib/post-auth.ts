@@ -1,5 +1,9 @@
 import { mergeGuestCartIntoUserCart } from "@/functions/cart";
-import { clearGuestCart, getGuestCart } from "@/lib/guest-cart";
+import {
+  clearGuestCart,
+  getGuestCart,
+  getGuestCartMergeToken,
+} from "@/lib/guest-cart";
 
 let pendingMerge: Promise<boolean> | null = null;
 
@@ -21,7 +25,9 @@ export function mergeGuestCartAfterSignIn(): Promise<boolean> {
   }
   pendingMerge = (async () => {
     try {
-      await mergeGuestCartIntoUserCart({ data: { items: guestCart } });
+      await mergeGuestCartIntoUserCart({
+        data: { items: guestCart, mergeToken: getGuestCartMergeToken() },
+      });
       try {
         clearGuestCart();
       } catch {

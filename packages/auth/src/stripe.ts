@@ -5,11 +5,15 @@ import type { BetterAuthPlugin } from "better-auth";
 import { and, eq, isNull } from "drizzle-orm";
 
 import type { AuthDb } from "./otp";
+import {
+  isStripeLiveKey,
+  isStripeTestKey,
+  STRIPE_API_BASE,
+  verifyStripeWebhookSignature,
+} from "./stripe-primitives";
 
-const STRIPE_API_BASE = "https://api.stripe.com/v1";
 const STRIPE_REQUEST_TIMEOUT_MS = 5000;
 const STRIPE_CUSTOMER_SYNC_TIMEOUT_MS = 4000;
-const STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300;
 const STRIPE_CUSTOMER_ID_PATTERN = /^cus_[A-Za-z0-9_]+$/;
 const STRIPE_CUSTOMER_IDEMPOTENCY_PREFIX = "reluxury-stripe-customer-";
 
@@ -19,14 +23,6 @@ function runtimeEnv(): Record<string, string | undefined> {
 
 function getStripeSecretKey(): string {
   return runtimeEnv().STRIPE_SECRET_KEY ?? "";
-}
-
-function isStripeLiveKey(key: string): boolean {
-  return key.startsWith("sk_live_") || key.startsWith("rk_live_");
-}
-
-function isStripeTestKey(key: string): boolean {
-  return key.startsWith("sk_test_") || key.startsWith("rk_test_");
 }
 
 /**
@@ -204,65 +200,6 @@ async function stripeApiRequest<T>(
     });
   }
   return (await response.json()) as T;
-}
-
-function hexToBytes(hex: string): Uint8Array | null {
-  if (!/^[0-9a-f]{64}$/i.test(hex)) {
-    return null;
-  }
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let index = 0; index < hex.length; index += 2) {
-    bytes[index / 2] = Number.parseInt(hex.slice(index, index + 2), 16);
-  }
-  return bytes;
-}
-
-async function verifyStripeWebhookSignature(input: {
-  header: string;
-  nowMs?: number;
-  payload: string;
-  secret: string;
-}): Promise<boolean> {
-  if (!input.secret || !input.header) {
-    return false;
-  }
-  let timestamp = Number.NaN;
-  const signatures: string[] = [];
-  for (const part of input.header.split(",")) {
-    const [key, value] = part.trim().split("=");
-    if (key === "t") {
-      timestamp = Number(value);
-    } else if (key === "v1" && value) {
-      signatures.push(value);
-    }
-  }
-  if (!Number.isInteger(timestamp) || signatures.length === 0) {
-    return false;
-  }
-  const nowSeconds = Math.floor((input.nowMs ?? Date.now()) / 1000);
-  if (Math.abs(nowSeconds - timestamp) > STRIPE_WEBHOOK_TOLERANCE_SECONDS) {
-    return false;
-  }
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(input.secret),
-    { hash: "SHA-256", name: "HMAC" },
-    false,
-    ["verify"]
-  );
-  const payloadBytes = encoder.encode(`${timestamp}.${input.payload}`);
-  for (const signature of signatures) {
-    const signatureBytes = hexToBytes(signature);
-    if (
-      signatureBytes &&
-      // oxlint-disable-next-line no-await-in-loop -- Stripe may send several v1 signatures
-      (await crypto.subtle.verify("HMAC", key, signatureBytes, payloadBytes))
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function emptyCustomerIterable(): AsyncIterable<StripeCustomerRecord> {

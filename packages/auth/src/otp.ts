@@ -17,7 +17,7 @@ import * as z from "zod";
 import {
   getConfiguredAdminEmails,
   isMailDeliveryConfigured,
-  isProductionMailRuntime,
+  isProductionRuntime,
   sendAppEmail,
 } from "./mail";
 import {
@@ -52,6 +52,8 @@ function invalidOtpError() {
   });
 }
 
+let warnedMissingClientIp = false;
+
 function getClientIp(headers?: Headers): string {
   if (!headers) {
     return "unknown";
@@ -59,6 +61,18 @@ function getClientIp(headers?: Headers): string {
   const cfConnectingIp = headers.get("cf-connecting-ip")?.trim();
   if (cfConnectingIp) {
     return cfConnectingIp;
+  }
+  // Ignore caller-controlled forwarding headers in production: Cloudflare
+  // always sets cf-connecting-ip there, and rotating forwarding headers must
+  // not evade the per-IP OTP limits. Local dev/e2e keeps the fallbacks.
+  if (isProductionRuntime()) {
+    if (!warnedMissingClientIp) {
+      warnedMissingClientIp = true;
+      console.warn(
+        "OTP rate limiting: missing cf-connecting-ip in production; using shared unknown bucket"
+      );
+    }
+    return "unknown";
   }
   const forwarded = headers.get("x-forwarded-for");
   if (forwarded) {
@@ -81,11 +95,19 @@ function readRuntimeEnvValue(name: string): string {
 
 function isAllowedTurnstileHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
-  if (normalized === "reluxury.shop" || normalized.endsWith(".reluxury.shop")) {
+  const configuredDomain = readRuntimeEnvValue("APP_DOMAIN")
+    .trim()
+    .toLowerCase()
+    .replaceAll(/^\.+|\.+$/g, "");
+  if (
+    configuredDomain &&
+    (normalized === configuredDomain ||
+      normalized.endsWith(`.${configuredDomain}`))
+  ) {
     return true;
   }
   if (
-    !isProductionMailRuntime() &&
+    !isProductionRuntime() &&
     (normalized === "localhost" || normalized === "127.0.0.1")
   ) {
     return true;
@@ -119,10 +141,10 @@ async function verifyCaptchaToken(
     message: "Verification failed. Please try again.",
   });
   if (!secret) {
-    // Local dev, tests, and preview capture environments fail open until a
-    // secret is configured. Production (Cloudflare mail runtime) fails closed
-    // so a missing binding cannot silently disable bot protection.
-    if (isProductionMailRuntime()) {
+    // Local dev, tests, and preview environments fail open until a secret is
+    // configured. Production (APP_ENV=production) fails closed so a missing
+    // binding cannot silently disable bot protection.
+    if (isProductionRuntime()) {
       console.error("Turnstile secret is not configured in production");
       throw captchaError;
     }

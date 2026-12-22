@@ -1,5 +1,6 @@
 import type { createDb } from "@reluxury/db";
 import type * as schema from "@reluxury/db/schema";
+import type { BatchItem } from "drizzle-orm/batch";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 
 // Narrowed handle over the createDb() union (D1 vs in-memory test driver).
@@ -17,4 +18,22 @@ export function requireDb(db: ReturnType<typeof createDb>): AppDb {
     throw new Error("Database unavailable");
   }
   return db as AppDb;
+}
+
+/**
+ * Runs a list of Drizzle statements as one transaction. AppDb does not surface
+ * the driver-specific `batch` method in its type, but D1 and the in-memory
+ * libSQL driver used by tests both implement it.
+ */
+export async function runBatch(
+  db: AppDb,
+  statements: readonly BatchItem<"sqlite">[]
+): Promise<unknown[]> {
+  if (statements.length === 0) {
+    return [];
+  }
+  const batchDb = db as unknown as {
+    batch: (items: readonly BatchItem<"sqlite">[]) => Promise<unknown[]>;
+  };
+  return (await batchDb.batch(statements)) ?? [];
 }

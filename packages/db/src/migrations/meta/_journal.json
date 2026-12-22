@@ -141,6 +141,20 @@
       "when": 1797955308957,
       "tag": "0019_better_auth_stripe_customer",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797959151538,
+      "tag": "0020_fine_supreme_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797959545523,
+      "tag": "0021_naive_blizzard",
+      "breakpoints": true
     }
   ]
 }
