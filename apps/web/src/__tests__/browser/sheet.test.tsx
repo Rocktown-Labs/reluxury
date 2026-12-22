@@ -79,9 +79,16 @@ describe("Sheet", () => {
     const close = screen.getByRole("button", { name: "Close test navigation" });
     const link = screen.getByRole("link", { name: "Workshops" });
     expect(close).toHaveFocus();
-    link.focus();
+    // Forward Tab from the first control advances to the next focusable
+    // explicitly, independent of native WebKit tab order.
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(link).toHaveFocus();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(close).toHaveFocus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(link).toHaveFocus();
+    // Shift+Tab from the first control wraps to the last focusable.
+    close.focus();
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(link).toHaveFocus();
   });

@@ -178,24 +178,20 @@ function SheetContent({
         event.preventDefault();
         return;
       }
-      const [first] = focusable;
-      const last = focusable.at(-1) ?? first;
-      if (!first) {
-        event.preventDefault();
-        return;
+      const active = document.activeElement as HTMLElement | null;
+      // Move focus explicitly instead of relying on the browser's native tab
+      // order. WebKit on macOS skips links during Tab navigation by default,
+      // which lets focus escape the dialog and makes the trap miss links.
+      const currentIndex = active ? focusable.indexOf(active) : -1;
+      const step = event.shiftKey ? -1 : 1;
+      let nextIndex = 0;
+      if (currentIndex === -1) {
+        nextIndex = event.shiftKey ? focusable.length - 1 : 0;
+      } else {
+        nextIndex = (currentIndex + step + focusable.length) % focusable.length;
       }
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !panel.contains(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-        return;
-      }
-      if (active === last || !panel.contains(active)) {
-        event.preventDefault();
-        first.focus();
-      }
+      event.preventDefault();
+      focusable[nextIndex]?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
 
