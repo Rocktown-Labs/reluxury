@@ -64,13 +64,17 @@ function getClientIp(headers?: Headers): string {
   return headers.get("x-real-ip")?.trim() || "unknown";
 }
 
-function readTurnstileSecret(): string {
+function readRuntimeEnvValue(name: string): string {
   try {
     const record = env as unknown as Record<string, string | undefined>;
-    return record.TURNSTILE_SECRET_KEY ?? "";
+    return record[name] ?? "";
   } catch {
     return "";
   }
+}
+
+function isProductionMailRuntime(): boolean {
+  return readRuntimeEnvValue("MAIL_MODE") === "cloudflare";
 }
 
 function isAllowedTurnstileHostname(hostname: string): boolean {
@@ -84,18 +88,30 @@ async function verifyCaptchaToken(
   token: string | undefined,
   ip: string
 ): Promise<void> {
-  const secret = readTurnstileSecret();
-  if (!secret) {
-    // Local dev and tests without a configured Turnstile secret fail open,
-    // matching the existing auth widget behavior.
-    return;
-  }
+  const secret = readRuntimeEnvValue("TURNSTILE_SECRET_KEY");
   const captchaError = APIError.from("BAD_REQUEST", {
     code: "CAPTCHA_FAILED",
     message: "Verification failed. Please try again.",
   });
+  if (!secret) {
+    // Local dev, tests, and preview capture environments fail open until a
+    // secret is configured. Production (Cloudflare mail runtime) fails closed
+    // so a missing binding cannot silently disable bot protection.
+    if (isProductionMailRuntime()) {
+      console.error("Turnstile secret is not configured in production");
+      throw captchaError;
+    }
+    return;
+  }
   if (!token) {
     throw captchaError;
+  }
+  const siteverifyBody = new URLSearchParams({
+    response: token,
+    secret,
+  });
+  if (ip !== "unknown") {
+    siteverifyBody.set("remoteip", ip);
   }
   let result: {
     action?: string;
@@ -104,11 +120,7 @@ async function verifyCaptchaToken(
   };
   try {
     const response = await fetch(TURNSTILE_SITEVERIFY_URL, {
-      body: new URLSearchParams({
-        remoteip: ip,
-        response: token,
-        secret,
-      }),
+      body: siteverifyBody,
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       method: "POST",
     });

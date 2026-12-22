@@ -8,6 +8,11 @@ import {
 } from "@reluxury/auth/mail";
 import { readBusinessContact } from "@reluxury/db";
 import * as schema from "@reluxury/db/schema";
+import {
+  intakeLabelReadyHtml,
+  otpCodeHtml,
+  staffInvitationHtml,
+} from "@reluxury/transactional";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { Miniflare } from "miniflare";
@@ -447,6 +452,48 @@ describe("Cloudflare mail transport with safe preview capture", () => {
   it("falls back to capture when cloudflare mode has no EMAIL binding", () => {
     hoisted.env.MAIL_MODE = "cloudflare";
     expect(getMailTransportMode()).toBe("capture");
+  });
+
+  it("fails closed instead of capturing when cloudflare mode lacks an EMAIL binding", async () => {
+    hoisted.env.MAIL_MODE = "cloudflare";
+    delete hoisted.env.EMAIL;
+    const result = await sendAppEmail({
+      html: "<p>Should not be captured</p>",
+      kind: "test.cloudflare-missing",
+      subject: "Unavailable",
+      to: "customer@example.invalid",
+    });
+    expect(result).toMatchObject({ ok: false, transport: "cloudflare" });
+    expect(await captures()).toHaveLength(0);
+  });
+});
+
+describe("transactional email escaping", () => {
+  it("escapes interpolated text and rejects unsafe URLs", () => {
+    const unsafeUrl = ["javascript", "alert(1)"].join(":");
+    const invite = staffInvitationHtml({
+      inviteUrl: unsafeUrl,
+      inviterName: "<img src=x onerror=1>",
+      roleTitle: "<b>Tailor</b>",
+    });
+    expect(invite).not.toContain("<img");
+    expect(invite).not.toContain("<b>Tailor");
+    expect(invite).toContain("&lt;img src=x onerror=1&gt;");
+    expect(invite).toContain('href="#"');
+
+    const otp = otpCodeHtml({ code: "<b>123456</b>", expiresInMinutes: 10 });
+    expect(otp).not.toContain("<b>123456");
+    expect(otp).toContain("&lt;b&gt;123456&lt;/b&gt;");
+
+    const label = intakeLabelReadyHtml({
+      carrier: "<i>UPS</i>",
+      customerName: "A&B",
+      labelUrl: 'https://example.invalid/label?a=1&b="2"',
+      trackingNumber: "T&T",
+    });
+    expect(label).toContain("A&amp;B");
+    expect(label).not.toContain("<i>UPS</i>");
+    expect(label).toContain("https://example.invalid/label?a=1&amp;b=%222%22");
   });
 });
 
@@ -1331,6 +1378,14 @@ describe("passwordless email OTP signup and sign-in", () => {
       globalThis.fetch = originalFetch;
       delete hoisted.env.TURNSTILE_SECRET_KEY;
     }
+  });
+
+  it("fails closed in production mail mode when the Turnstile secret is missing", async () => {
+    hoisted.env.MAIL_MODE = "cloudflare";
+    delete hoisted.env.TURNSTILE_SECRET_KEY;
+    const result = await requestOtp("captcha-prod@example.invalid");
+    expect(result.status).toBe(400);
+    expect(result.body?.code).toBe("CAPTCHA_FAILED");
   });
 
   it("supports invite acceptance, staff routing and revoked-staff sign-in", async () => {

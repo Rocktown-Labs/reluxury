@@ -105,6 +105,17 @@ export async function sendAppEmail(
   const runtime = runtimeEnv();
   const transport = getMailTransportMode(runtime);
 
+  if (runtime.MAIL_MODE === "cloudflare" && transport !== "cloudflare") {
+    // Explicit production mail intent with a missing binding must not silently
+    // capture sign-in codes where nobody will read them.
+    console.error("MAIL_MODE=cloudflare but the EMAIL binding is unavailable");
+    return {
+      error: "Email transport unavailable",
+      ok: false,
+      transport: "cloudflare",
+    };
+  }
+
   if (transport === "cloudflare" && runtime.EMAIL) {
     const emailBinding = runtime.EMAIL;
     try {
@@ -124,9 +135,6 @@ export async function sendAppEmail(
 
   try {
     const db = createDb();
-    if (!db) {
-      return { error: "Database unavailable", ok: false, transport };
-    }
     const id = crypto.randomUUID();
     const inserted = await db
       .insert(mailCaptures)

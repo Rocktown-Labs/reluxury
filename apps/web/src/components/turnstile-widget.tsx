@@ -26,6 +26,36 @@ declare global {
 
 const TURNSTILE_SCRIPT_SRC =
   "https://challenges.cloudflare.com/turnstile/v0/api.js";
+const TURNSTILE_SCRIPT_TIMEOUT_MS = 5000;
+
+function waitForTurnstileScript(script: HTMLScriptElement): Promise<boolean> {
+  // oxlint-disable-next-line promise/avoid-new
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (loaded: boolean) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      script.removeEventListener("load", onLoad);
+      script.removeEventListener("error", onError);
+      if (!loaded) {
+        script.dataset.reluxuryTurnstileFailed = "true";
+      }
+      // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards single resolution
+      resolve(loaded);
+    };
+    const onLoad = () => finish(Boolean(window.turnstile));
+    const onError = () => finish(false);
+    const timer = setTimeout(
+      () => finish(Boolean(window.turnstile)),
+      TURNSTILE_SCRIPT_TIMEOUT_MS
+    );
+    script.addEventListener("load", onLoad, { once: true });
+    script.addEventListener("error", onError, { once: true });
+  });
+}
 
 function loadTurnstileScript(): Promise<boolean> {
   if (typeof document === "undefined") {
@@ -38,25 +68,18 @@ function loadTurnstileScript(): Promise<boolean> {
     `script[src="${TURNSTILE_SCRIPT_SRC}"]`
   );
   if (existing) {
-    // oxlint-disable-next-line promise/avoid-new
-    return new Promise((resolve) => {
-      existing.addEventListener("load", () => resolve(true), { once: true });
-      existing.addEventListener("error", () => resolve(false), {
-        once: true,
-      });
-    });
+    if (existing.dataset.reluxuryTurnstileFailed === "true") {
+      return Promise.resolve(false);
+    }
+    return waitForTurnstileScript(existing);
   }
-  // oxlint-disable-next-line promise/avoid-new
-  return new Promise((resolve) => {
-    const script = document.createElement("script");
-    script.src = TURNSTILE_SCRIPT_SRC;
-    script.async = true;
-    script.defer = true;
-    script.addEventListener("load", () => resolve(true), { once: true });
-    script.addEventListener("error", () => resolve(false), { once: true });
-    // oxlint-disable-next-line unicorn/prefer-dom-node-append: workers-types narrows ParentNode.append
-    document.head.appendChild(script);
-  });
+  const script = document.createElement("script");
+  script.src = TURNSTILE_SCRIPT_SRC;
+  script.async = true;
+  script.defer = true;
+  const loaded = waitForTurnstileScript(script);
+  document.head.append(script);
+  return loaded;
 }
 
 export default function TurnstileWidget({
@@ -75,7 +98,10 @@ export default function TurnstileWidget({
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const callbacksRef = useRef({ onError, onExpire, onToken });
-  callbacksRef.current = { onError, onExpire, onToken };
+
+  useEffect(() => {
+    callbacksRef.current = { onError, onExpire, onToken };
+  }, [onError, onExpire, onToken]);
 
   useEffect(() => {
     let cancelled = false;

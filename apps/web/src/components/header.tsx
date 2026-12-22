@@ -13,6 +13,8 @@ import { useEffect, useState } from "react";
 import { getCart } from "@/functions/cart";
 import { authClient } from "@/lib/auth-client";
 import { getGuestCartCount } from "@/lib/guest-cart";
+import { mergeGuestCartAfterSignIn } from "@/lib/post-auth";
+import { queryClient } from "@/lib/query-client";
 
 import UserMenu from "./user-menu";
 
@@ -39,6 +41,13 @@ export default function Header() {
   useEffect(() => {
     if (session) {
       setGuestCount(0);
+      const syncGuestCart = async () => {
+        const merged = await mergeGuestCartAfterSignIn();
+        if (merged) {
+          await queryClient.invalidateQueries({ queryKey: ["cart-count"] });
+        }
+      };
+      void syncGuestCart();
       return;
     }
     const update = () => setGuestCount(getGuestCartCount());

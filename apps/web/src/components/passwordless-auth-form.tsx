@@ -7,9 +7,8 @@ import { toast } from "sonner";
 import { z } from "zod";
 
 import RequiredMark from "@/components/required-mark";
-import { mergeGuestCartIntoUserCart } from "@/functions/cart";
 import { authClient } from "@/lib/auth-client";
-import { clearGuestCart, getGuestCart } from "@/lib/guest-cart";
+import { mergeGuestCartAfterSignIn } from "@/lib/post-auth";
 
 import GoogleIcon from "./google-icon";
 import Loader from "./loader";
@@ -78,22 +77,20 @@ export default function PasswordlessAuthForm({
       return;
     }
     const update = () => {
-      setCooldownRemaining(
-        Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000))
+      const remaining = Math.max(
+        0,
+        Math.ceil((cooldownUntil - Date.now()) / 1000)
       );
+      setCooldownRemaining(remaining);
+      if (remaining === 0) {
+        clearInterval(timer);
+        setCooldownUntil(0);
+      }
     };
-    update();
     const timer = setInterval(update, 1000);
+    update();
     return () => clearInterval(timer);
   }, [cooldownUntil]);
-
-  const syncPostAuthState = async () => {
-    const guestCart = getGuestCart();
-    if (guestCart.length > 0) {
-      await mergeGuestCartIntoUserCart({ data: { items: guestCart } });
-      clearGuestCart();
-    }
-  };
 
   const requestCode = async (isResend: boolean) => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -164,11 +161,7 @@ export default function PasswordlessAuthForm({
         return;
       }
       setCode("");
-      try {
-        await syncPostAuthState();
-      } catch {
-        // Post-auth cart merge is best-effort; the session is already set.
-      }
+      await mergeGuestCartAfterSignIn();
       toast.success("Signed in");
       const destination = redirectTo ?? result.data.redirectTo ?? "/dashboard";
       window.location.assign(destination);
