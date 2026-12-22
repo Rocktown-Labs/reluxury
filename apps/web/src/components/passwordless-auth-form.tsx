@@ -281,7 +281,7 @@ export default function PasswordlessAuthForm({
             <Input
               id="otp-code"
               name="code"
-              type="text"
+              type="password"
               inputMode="numeric"
               autoComplete="one-time-code"
               pattern="[0-9]*"
