@@ -19,13 +19,23 @@ import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 
 import { auditAction } from "@/lib/audit";
+import {
+  applyRefundToSellerPayouts,
+  recordConsignmentPayoutsForOrderPaid,
+  syncSellerAccountFromStripe,
+  syncTransferPayoutFromStripe,
+} from "@/lib/connect";
 import type { AppDb } from "@/lib/db";
 import {
   listStripeRefunds,
   retrieveStripeRefund,
   StripeRequestError,
 } from "@/lib/stripe";
-import type { StripeRefund } from "@/lib/stripe";
+import type {
+  StripeConnectAccount,
+  StripeRefund,
+  StripeTransfer,
+} from "@/lib/stripe";
 import { WORKSHOP_PRODUCT_CATEGORY_ID } from "@/lib/workshops";
 
 export interface StripeWebhookEvent {
@@ -734,6 +744,8 @@ export async function markOrderPaid(
     }
   }
   await capturePaidOrderNotifications(db, current);
+  // Create one deduped seller payout obligation per consignment item sold.
+  await recordConsignmentPayoutsForOrderPaid(db, current);
   return current;
 }
 
@@ -1151,6 +1163,8 @@ export async function completeOrderRefundClaim(
       entityId: order.id,
       entityType: "order",
     });
+    // Shrink or reverse unpaid seller payouts for refunded consignment sales.
+    await applyRefundToSellerPayouts(db, order.id);
   }
   return { order: updated ?? null, refunded: changed, status: "succeeded" };
 }
@@ -1283,6 +1297,9 @@ async function recordExternalSucceededRefund(
       ledgerRow.amountCents,
       input.refundId ?? ledgerRow.stripeRefundId ?? null
     );
+  }
+  if (updated) {
+    await applyRefundToSellerPayouts(db, order.id);
   }
   return updated ?? order;
 }
@@ -1540,6 +1557,22 @@ export async function processStripeEvent(
             inArray(orders.paymentStatus, ["unpaid", "failed"])
           )
         );
+      return;
+    }
+    case "account.updated": {
+      const account = object as unknown as StripeConnectAccount;
+      if (account?.id) {
+        await syncSellerAccountFromStripe(db, account);
+      }
+      return;
+    }
+    case "transfer.created":
+    case "transfer.updated":
+    case "transfer.reversed": {
+      const transfer = object as unknown as StripeTransfer;
+      if (transfer?.id) {
+        await syncTransferPayoutFromStripe(db, transfer, event.type);
+      }
       return;
     }
     default: {

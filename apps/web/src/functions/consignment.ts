@@ -16,6 +16,7 @@ import { and, desc, eq, isNotNull, ne, notInArray } from "drizzle-orm";
 import { z } from "zod";
 
 import { auditAction } from "@/lib/audit";
+import { recordConsignmentPayoutForInStoreSale } from "@/lib/connect";
 import {
   buildTermsSnapshot,
   canMarkInStoreSale,
@@ -1061,6 +1062,10 @@ export const adminMarkConsignmentInStoreSale = createServerFn({
       },
       entityId: item.id,
       entityType: "consignment_item",
+    });
+    await recordConsignmentPayoutForInStoreSale(db, {
+      item,
+      saleAmount: data.salePrice,
     });
     return { payout, success: true };
   });

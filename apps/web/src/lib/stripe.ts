@@ -23,6 +23,36 @@ export interface StripeRefund {
   status: string;
 }
 
+export interface StripeConnectAccount {
+  charges_enabled?: boolean;
+  details_submitted?: boolean;
+  disabled_reason?: string | null;
+  email?: string | null;
+  id: string;
+  metadata?: Record<string, string> | null;
+  payouts_enabled?: boolean;
+  requirements?: {
+    currently_due?: string[] | null;
+    disabled_reason?: string | null;
+    past_due?: string[] | null;
+  } | null;
+}
+
+export interface StripeAccountLink {
+  expires_at: number;
+  object: string;
+  url: string;
+}
+
+export interface StripeTransfer {
+  amount: number;
+  amount_reversed?: number;
+  destination?: string | null;
+  id: string;
+  metadata?: Record<string, string> | null;
+  reversed?: boolean;
+}
+
 export interface StripeCheckoutLineItem {
   quantity: number;
   title: string;
@@ -97,6 +127,24 @@ export function assertStripeKey(key: string): void {
 export function isStripeEventModeAllowed(livemode?: boolean): boolean {
   const live = livemode === true;
   return getStripeMode() === "live" ? live : !live;
+}
+
+/**
+ * Stripe Connect seller onboarding and payouts are intentionally restricted to
+ * test mode. Production runs in live mode, so live payouts are always refused
+ * here until a separate, explicitly reviewed go-live change is made.
+ */
+export function isConnectTestMode(): boolean {
+  return getStripeMode() === "test" && isStripeTestKey(getStripeSecretKey());
+}
+
+export function assertConnectTestMode(): void {
+  if (getStripeMode() !== "test") {
+    throw new Error(
+      "Stripe Connect is test-mode only; live payouts are disabled"
+    );
+  }
+  assertStripeTestKey(getStripeSecretKey());
 }
 
 /**
@@ -358,6 +406,72 @@ export async function expireStripeCheckoutSession(
     `/checkout/sessions/${encodeURIComponent(sessionId)}/expire`,
     { body: new URLSearchParams() }
   );
+}
+
+export async function createStripeConnectAccount(input: {
+  email: string;
+  idempotencyKey: string;
+  name: string;
+}): Promise<StripeConnectAccount> {
+  assertConnectTestMode();
+  const form = toStripeForm({
+    "capabilities[transfers][requested]": true,
+    email: input.email,
+    "metadata[product]": "reluxury_consignment",
+    "metadata[sellerName]": input.name,
+    type: "express",
+  });
+  return stripeRequest<StripeConnectAccount>("/accounts", {
+    body: form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
+export async function createStripeAccountLink(input: {
+  account: string;
+  refreshUrl: string;
+  returnUrl: string;
+}): Promise<StripeAccountLink> {
+  assertConnectTestMode();
+  const form = toStripeForm({
+    account: input.account,
+    refresh_url: input.refreshUrl,
+    return_url: input.returnUrl,
+    type: "account_onboarding",
+  });
+  return stripeRequest<StripeAccountLink>("/account_links", { body: form });
+}
+
+export async function retrieveStripeConnectAccount(
+  accountId: string
+): Promise<StripeConnectAccount> {
+  assertConnectTestMode();
+  return stripeRequest<StripeConnectAccount>(
+    `/accounts/${encodeURIComponent(accountId)}`
+  );
+}
+
+export async function createStripeTransfer(input: {
+  amountCents: number;
+  destination: string;
+  idempotencyKey: string;
+  metadata?: Record<string, string>;
+  transferGroup?: string;
+}): Promise<StripeTransfer> {
+  assertConnectTestMode();
+  const form = toStripeForm({
+    amount: input.amountCents,
+    currency: "usd",
+    destination: input.destination,
+    transfer_group: input.transferGroup,
+  });
+  for (const [key, value] of Object.entries(input.metadata ?? {})) {
+    form.set(`metadata[${key}]`, value);
+  }
+  return stripeRequest<StripeTransfer>("/transfers", {
+    body: form,
+    idempotencyKey: input.idempotencyKey,
+  });
 }
 
 function hexFromBytes(bytes: Uint8Array): string {
