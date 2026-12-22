@@ -158,6 +158,9 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+/** Marks a tab that only full admins (owner or admin role) can open. */
+export const FULL_ADMIN_ONLY = "full-admin-only";
+
 export const TAB_PERMISSIONS: Record<string, string | null> = {
   "abandoned-carts": "marketing.manage",
   alterations: "alterations.manage",
@@ -168,7 +171,7 @@ export const TAB_PERMISSIONS: Record<string, string | null> = {
   dashboard: null,
   events: "workshops.manage",
   intake: "intake.manage",
-  onboarding: "settings.manage",
+  onboarding: FULL_ADMIN_ONLY,
   orders: "orders.manage",
   products: "products.manage",
   promotions: "marketing.manage",
@@ -200,6 +203,9 @@ export const Route = createFileRoute("/admin")({
       isFullAdmin || !staff?.isActive ? [] : (staff.permissions ?? []);
     const allow = (tab: string) => {
       const required = TAB_PERMISSIONS[tab];
+      if (required === FULL_ADMIN_ONLY) {
+        return isFullAdmin;
+      }
       return !required || isFullAdmin || permissions.includes(required);
     };
     const maybe = async <T,>(
@@ -445,10 +451,10 @@ function AdminDashboard() {
       loaderData.viewer.permissions);
 
   const canSeeTab = (value: string) => {
-    if (value === "onboarding") {
+    const required = TAB_PERMISSIONS[value];
+    if (required === FULL_ADMIN_ONLY) {
       return isFullAdmin;
     }
-    const required = TAB_PERMISSIONS[value];
     return !required || isFullAdmin || myPermissions.includes(required);
   };
 

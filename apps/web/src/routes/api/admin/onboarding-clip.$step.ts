@@ -1,6 +1,7 @@
 import { env } from "@reluxury/env/server";
 import { createFileRoute } from "@tanstack/react-router";
 
+import { clipResponse } from "@/lib/onboarding-clip-response";
 import { onboardingClips } from "@/lib/onboarding-clips";
 import { isFullAccess } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
@@ -20,19 +21,20 @@ export const Route = createFileRoute("/api/admin/onboarding-clip/$step")({
         const captions =
           new URL(request.url).searchParams.get("captions") === "1";
         const extension = captions ? "vtt" : "mp4";
+        // Passing the request headers lets R2 apply the Range header; the
+        // resolved range comes back on the object.
         const clip = item
-          ? await env.ONBOARDING_MEDIA?.get(`${item.key}.${extension}`)
+          ? await env.ONBOARDING_MEDIA?.get(`${item.key}.${extension}`, {
+              range: request.headers,
+            })
           : null;
         if (!clip) {
           return new Response(null, { headers: privateHeaders, status: 404 });
         }
-        return new Response(clip.body, {
-          headers: {
-            ...privateHeaders,
-            "Content-Length": String(clip.size),
-            "Content-Type": captions ? "text/vtt; charset=utf-8" : "video/mp4",
-            "X-Content-Type-Options": "nosniff",
-          },
+        return clipResponse({
+          captions,
+          clip,
+          rangeRequested: request.headers.has("range"),
         });
       },
     },
