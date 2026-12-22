@@ -2,16 +2,54 @@ import { Button } from "@reluxury/ui/components/button";
 import { Input } from "@reluxury/ui/components/input";
 import { Label } from "@reluxury/ui/components/label";
 import { Textarea } from "@reluxury/ui/components/textarea";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { CheckCircle, Clock, MapPin, Phone, Scissors } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { useQuery } from "@tanstack/react-query";
 
-import { createAlterationBooking } from "@/functions/alterations";
 import RequiredMark from "@/components/required-mark";
+import {
+  createAlterationBooking,
+  getMyAlterationBookings,
+} from "@/functions/alterations";
 import { authClient } from "@/lib/auth-client";
 import { footerContactQueryOptions } from "@/lib/queries";
+
+const BOOKING_STATUS_COPY: Record<
+  string,
+  { className: string; description: string; label: string }
+> = {
+  approved: {
+    className: "border-gold/40 bg-gold/15 text-gold",
+    description:
+      "Your appointment is approved. We look forward to seeing you at the studio.",
+    label: "Approved",
+  },
+  cancelled: {
+    className: "border-destructive/40 bg-destructive/10 text-destructive",
+    description:
+      "This request was cancelled. Contact us if you would like to rebook.",
+    label: "Cancelled",
+  },
+  completed: {
+    className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400",
+    description:
+      "Your alteration is complete and ready for pickup at the studio.",
+    label: "Completed",
+  },
+  in_progress: {
+    className: "border-sky-500/40 bg-sky-500/10 text-sky-400",
+    description: "Your garment is currently being altered by our tailor.",
+    label: "In Progress",
+  },
+  pending: {
+    className: "border-gold/20 bg-gold/5 text-muted-foreground",
+    description:
+      "We received your request and will contact you to confirm the appointment.",
+    label: "Pending Approval",
+  },
+};
 
 const SERVICE_TYPES = [
   "Hemming",
@@ -44,9 +82,15 @@ function AlterationsComponent() {
   const { data: session } = authClient.useSession();
   const navigate = useNavigate({ from: "/alterations" });
   const { data: contact } = useQuery(footerContactQueryOptions());
-  const address = contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
+  const address =
+    contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
   const phone = contact?.phone ?? "(501) 404-8696";
   const hours = contact?.hours ?? "Tue–Fri: 10am–6pm\nSat: 10am–5pm";
+  const { data: myBookings = [], refetch: refetchMyBookings } = useQuery({
+    enabled: Boolean(session?.user),
+    queryFn: () => getMyAlterationBookings(),
+    queryKey: ["alterations", "mine"],
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formData, setFormData] = useState({
     itemDescription: "",
@@ -91,6 +135,7 @@ function AlterationsComponent() {
         preferredTime: "",
         serviceType: "",
       });
+      await refetchMyBookings();
     } catch {
       toast.error("Failed to submit booking");
     } finally {
@@ -179,6 +224,73 @@ function AlterationsComponent() {
 
           {/* Form */}
           <div className="space-y-6">
+            {session && myBookings.length > 0 && (
+              <div className="space-y-3" data-testid="my-alteration-status">
+                <h2 className="font-display text-2xl text-foreground">
+                  Your Alteration Requests
+                </h2>
+                <div className="space-y-3">
+                  {myBookings.map(
+                    (booking: {
+                      id: string;
+                      itemDescription: string;
+                      preferredDate: Date | number | string;
+                      preferredTime: string | null;
+                      price: number | null;
+                      serviceType: string;
+                      status: string;
+                    }) => {
+                      const status =
+                        BOOKING_STATUS_COPY[booking.status] ??
+                        BOOKING_STATUS_COPY.pending;
+                      return (
+                        <div
+                          key={booking.id}
+                          className="p-4 rounded-xl border border-gold/10 bg-card space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-medium text-foreground">
+                                {booking.serviceType}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {new Date(
+                                  booking.preferredDate
+                                ).toLocaleDateString("en-US", {
+                                  day: "numeric",
+                                  month: "long",
+                                  year: "numeric",
+                                })}
+                                {booking.preferredTime
+                                  ? ` · ${booking.preferredTime}`
+                                  : ""}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wide ${status.className}`}
+                            >
+                              {status.label}
+                            </span>
+                          </div>
+                          <p className="text-sm text-muted-foreground">
+                            {booking.itemDescription}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {status.description}
+                          </p>
+                          {booking.price !== null &&
+                            booking.price !== undefined && (
+                              <p className="text-xs text-gold">
+                                Quoted price: ${booking.price.toFixed(2)}
+                              </p>
+                            )}
+                        </div>
+                      );
+                    }
+                  )}
+                </div>
+              </div>
+            )}
             <div className="space-y-2">
               <h2 className="font-display text-2xl text-foreground">
                 Book an Appointment
@@ -205,7 +317,9 @@ function AlterationsComponent() {
 
             <form onSubmit={handleSubmit} className="space-y-5">
               <div className="space-y-2">
-                <Label htmlFor="serviceType">Service Type <RequiredMark /></Label>
+                <Label htmlFor="serviceType">
+                  Service Type <RequiredMark />
+                </Label>
                 <select
                   id="serviceType"
                   value={formData.serviceType}
@@ -225,7 +339,9 @@ function AlterationsComponent() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="itemDescription">Item Description <RequiredMark /></Label>
+                <Label htmlFor="itemDescription">
+                  Item Description <RequiredMark />
+                </Label>
                 <Textarea
                   id="itemDescription"
                   value={formData.itemDescription}
@@ -243,7 +359,9 @@ function AlterationsComponent() {
 
               <div className="grid sm:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="preferredDate">Preferred Date <RequiredMark /></Label>
+                  <Label htmlFor="preferredDate">
+                    Preferred Date <RequiredMark />
+                  </Label>
                   <Input
                     id="preferredDate"
                     type="date"
