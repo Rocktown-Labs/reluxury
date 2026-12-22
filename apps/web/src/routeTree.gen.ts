@@ -9,11 +9,8 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as SignupRouteImport } from './routes/signup'
 import { Route as ShopRouteImport } from './routes/shop'
 import { Route as SellRouteImport } from './routes/sell'
-import { Route as ResetPasswordRouteImport } from './routes/reset-password'
-import { Route as OwnerSetupRouteImport } from './routes/owner-setup'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as EventsRouteImport } from './routes/events'
 import { Route as DashboardRouteImport } from './routes/dashboard'
@@ -36,11 +33,6 @@ import { Route as AdminConsignmentItemIdRouteImport } from './routes/admin.consi
 import { Route as AdminAlterationsAlterationIdRouteImport } from './routes/admin.alterations.$alterationId'
 import { Route as ApiAdminOnboardingClipStepRouteImport } from './routes/api/admin/onboarding-clip.$step'
 
-const SignupRoute = SignupRouteImport.update({
-  id: '/signup',
-  path: '/signup',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ShopRoute = ShopRouteImport.update({
   id: '/shop',
   path: '/shop',
@@ -49,16 +41,6 @@ const ShopRoute = ShopRouteImport.update({
 const SellRoute = SellRouteImport.update({
   id: '/sell',
   path: '/sell',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ResetPasswordRoute = ResetPasswordRouteImport.update({
-  id: '/reset-password',
-  path: '/reset-password',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const OwnerSetupRoute = OwnerSetupRouteImport.update({
-  id: '/owner-setup',
-  path: '/owner-setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -181,11 +163,8 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
-  '/owner-setup': typeof OwnerSetupRoute
-  '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
-  '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
@@ -209,11 +188,8 @@ export interface FileRoutesByTo {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
-  '/owner-setup': typeof OwnerSetupRoute
-  '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
-  '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
@@ -238,11 +214,8 @@ export interface FileRoutesById {
   '/dashboard': typeof DashboardRoute
   '/events': typeof EventsRouteWithChildren
   '/login': typeof LoginRoute
-  '/owner-setup': typeof OwnerSetupRoute
-  '/reset-password': typeof ResetPasswordRoute
   '/sell': typeof SellRoute
   '/shop': typeof ShopRouteWithChildren
-  '/signup': typeof SignupRoute
   '/events/$slug': typeof EventsSlugRoute
   '/shop/$slug': typeof ShopSlugRoute
   '/admin/alterations/$alterationId': typeof AdminAlterationsAlterationIdRoute
@@ -268,11 +241,8 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
-    | '/owner-setup'
-    | '/reset-password'
     | '/sell'
     | '/shop'
-    | '/signup'
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
@@ -296,11 +266,8 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
-    | '/owner-setup'
-    | '/reset-password'
     | '/sell'
     | '/shop'
-    | '/signup'
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
@@ -324,11 +291,8 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/events'
     | '/login'
-    | '/owner-setup'
-    | '/reset-password'
     | '/sell'
     | '/shop'
-    | '/signup'
     | '/events/$slug'
     | '/shop/$slug'
     | '/admin/alterations/$alterationId'
@@ -353,11 +317,8 @@ export interface RootRouteChildren {
   DashboardRoute: typeof DashboardRoute
   EventsRoute: typeof EventsRouteWithChildren
   LoginRoute: typeof LoginRoute
-  OwnerSetupRoute: typeof OwnerSetupRoute
-  ResetPasswordRoute: typeof ResetPasswordRoute
   SellRoute: typeof SellRoute
   ShopRoute: typeof ShopRouteWithChildren
-  SignupRoute: typeof SignupRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiWebhooksResendRoute: typeof ApiWebhooksResendRoute
   ApiWebhooksStripeRoute: typeof ApiWebhooksStripeRoute
@@ -366,13 +327,6 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/signup': {
-      id: '/signup'
-      path: '/signup'
-      fullPath: '/signup'
-      preLoaderRoute: typeof SignupRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/shop': {
       id: '/shop'
       path: '/shop'
@@ -385,20 +339,6 @@ declare module '@tanstack/react-router' {
       path: '/sell'
       fullPath: '/sell'
       preLoaderRoute: typeof SellRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/reset-password': {
-      id: '/reset-password'
-      path: '/reset-password'
-      fullPath: '/reset-password'
-      preLoaderRoute: typeof ResetPasswordRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/owner-setup': {
-      id: '/owner-setup'
-      path: '/owner-setup'
-      fullPath: '/owner-setup'
-      preLoaderRoute: typeof OwnerSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -601,11 +541,8 @@ const rootRouteChildren: RootRouteChildren = {
   DashboardRoute: DashboardRoute,
   EventsRoute: EventsRouteWithChildren,
   LoginRoute: LoginRoute,
-  OwnerSetupRoute: OwnerSetupRoute,
-  ResetPasswordRoute: ResetPasswordRoute,
   SellRoute: SellRoute,
   ShopRoute: ShopRouteWithChildren,
-  SignupRoute: SignupRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiWebhooksResendRoute: ApiWebhooksResendRoute,
   ApiWebhooksStripeRoute: ApiWebhooksStripeRoute,

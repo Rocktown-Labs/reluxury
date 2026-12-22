@@ -1,65 +1,17 @@
-import { createDb, readBusinessContact } from "@reluxury/db";
+import { createDb } from "@reluxury/db";
 import * as schema from "@reluxury/db/schema/auth";
 import { env } from "@reluxury/env/server";
-import {
-  EMAIL_FROM,
-  resetPasswordHtml,
-  verifyEmailHtml,
-  welcomeHtml,
-} from "@reluxury/transactional";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
 import { admin } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 
-import { sendAppEmail } from "./mail";
-
-async function sendWelcomeEmail(email: string, name: string) {
-  try {
-    const business = await readBusinessContact(createDb());
-    await sendAppEmail({
-      from: EMAIL_FROM.noreply,
-      html: welcomeHtml({ business, name }),
-      kind: "auth.welcome",
-      subject: "Welcome to ReLUXURY",
-      to: email,
-    });
-  } catch (error) {
-    console.error("Welcome email failed", error);
-  }
-}
-
-async function sendResetPasswordEmail(email: string, url: string) {
-  try {
-    await sendAppEmail({
-      from: EMAIL_FROM.noreply,
-      html: resetPasswordHtml({ url }),
-      kind: "auth.password_reset",
-      subject: "Reset your ReLUXURY password",
-      to: email,
-    });
-  } catch (error) {
-    console.error("Reset password email failed", error);
-  }
-}
-
-async function sendVerificationEmail(email: string, url: string) {
-  try {
-    await sendAppEmail({
-      from: EMAIL_FROM.noreply,
-      html: verifyEmailHtml({ url }),
-      kind: "auth.verify_email",
-      subject: "Verify your ReLUXURY email",
-      to: email,
-    });
-  } catch (error) {
-    console.error("Verification email failed", error);
-  }
-}
+import type { AuthDb } from "./otp";
+import { ensureConfiguredOwnerAccess, passwordlessOtp } from "./otp";
 
 export function createAuth() {
-  const db = createDb();
+  const db = createDb() as AuthDb;
   const googleClientId = env.GOOGLE_CLIENT_ID;
   const googleClientSecret = env.GOOGLE_CLIENT_SECRET;
 
@@ -69,40 +21,51 @@ export function createAuth() {
       provider: "sqlite",
       schema,
     }),
-    emailAndPassword: {
-      enabled: true,
-      // Keep customer email/password login working without forcing email
-      // verification, but make recovery revoke every existing session.
-      requireEmailVerification: false,
-      revokeSessionsOnPasswordReset: true,
-      async sendResetPassword({ user, url }) {
-        await sendResetPasswordEmail(user.email, url);
-      },
-    },
-    emailVerification: {
-      expiresIn: 60 * 60 * 24,
-      sendOnSignUp: true,
-      async sendVerificationEmail({ user, url }) {
-        await sendVerificationEmail(user.email, url);
-      },
-    },
+    // Password authentication is permanently disabled. Only emailed one-time
+    // codes and the configured Google provider may create sessions.
+    disabledPaths: [
+      "/sign-in/email",
+      "/sign-up/email",
+      "/request-password-reset",
+      "/reset-password",
+      "/reset-password/:token",
+      "/change-password",
+      "/set-password",
+      "/verify-password",
+      "/send-verification-email",
+      "/verify-email",
+      "/admin/set-user-password",
+      "/admin/create-user",
+    ],
     hooks: {
       after: createAuthMiddleware(async (c) => {
-        if (c.path !== "/sign-up/email") {
+        // Keep configured-owner auto-provisioning consistent for social
+        // callbacks as well as the emailed-OTP flow.
+        if (!c.path?.includes("/callback/")) {
           return;
         }
         const user = c.context.newSession?.user;
-        if (user) {
-          await sendWelcomeEmail(user.email, user.name);
+        if (user?.emailVerified === true) {
+          try {
+            await ensureConfiguredOwnerAccess(db, {
+              banned: user.banned,
+              email: user.email,
+              id: user.id,
+            });
+          } catch {
+            // Never block a completed OAuth callback on provisioning.
+            console.error("Owner auto-provisioning failed during OAuth");
+          }
         }
       }),
     },
     plugins: [
       tanstackStartCookies(),
       admin({
-        adminRole: "admin",
+        adminRoles: ["admin"],
         defaultRole: "customer",
       }),
+      passwordlessOtp(),
     ],
     secret: env.BETTER_AUTH_SECRET,
     session: {

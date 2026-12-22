@@ -106,8 +106,9 @@ export async function sendAppEmail(
   const transport = getMailTransportMode(runtime);
 
   if (transport === "cloudflare" && runtime.EMAIL) {
+    const emailBinding = runtime.EMAIL;
     try {
-      await runtime.EMAIL.send({
+      await emailBinding.send({
         from: parseAddress(input.from ?? EMAIL_FROM.noreply),
         html: input.html,
         subject: input.subject,
