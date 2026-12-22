@@ -34,6 +34,7 @@ import { Route as AdminOrdersOrderIdRouteImport } from './routes/admin.orders.$o
 import { Route as AdminIntakeDraftIdRouteImport } from './routes/admin.intake.$draftId'
 import { Route as AdminConsignmentItemIdRouteImport } from './routes/admin.consignment.$itemId'
 import { Route as AdminAlterationsAlterationIdRouteImport } from './routes/admin.alterations.$alterationId'
+import { Route as ApiAdminOnboardingClipStepRouteImport } from './routes/api/admin/onboarding-clip.$step'
 
 const SignupRoute = SignupRouteImport.update({
   id: '/signup',
@@ -162,6 +163,12 @@ const AdminAlterationsAlterationIdRoute =
     path: '/alterations/$alterationId',
     getParentRoute: () => AdminRoute,
   } as any)
+const ApiAdminOnboardingClipStepRoute =
+  ApiAdminOnboardingClipStepRouteImport.update({
+    id: '/api/admin/onboarding-clip/$step',
+    path: '/api/admin/onboarding-clip/$step',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -189,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/api/admin/onboarding-clip/$step': typeof ApiAdminOnboardingClipStepRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -216,6 +224,7 @@ export interface FileRoutesByTo {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/api/admin/onboarding-clip/$step': typeof ApiAdminOnboardingClipStepRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -244,6 +253,7 @@ export interface FileRoutesById {
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/webhooks/resend': typeof ApiWebhooksResendRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/api/admin/onboarding-clip/$step': typeof ApiAdminOnboardingClipStepRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -273,6 +283,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/webhooks/resend'
     | '/api/webhooks/stripe'
+    | '/api/admin/onboarding-clip/$step'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -300,6 +311,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/webhooks/resend'
     | '/api/webhooks/stripe'
+    | '/api/admin/onboarding-clip/$step'
   id:
     | '__root__'
     | '/'
@@ -327,6 +339,7 @@ export interface FileRouteTypes {
     | '/api/auth/$'
     | '/api/webhooks/resend'
     | '/api/webhooks/stripe'
+    | '/api/admin/onboarding-clip/$step'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -348,6 +361,7 @@ export interface RootRouteChildren {
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiWebhooksResendRoute: typeof ApiWebhooksResendRoute
   ApiWebhooksStripeRoute: typeof ApiWebhooksStripeRoute
+  ApiAdminOnboardingClipStepRoute: typeof ApiAdminOnboardingClipStepRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -527,6 +541,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminAlterationsAlterationIdRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/api/admin/onboarding-clip/$step': {
+      id: '/api/admin/onboarding-clip/$step'
+      path: '/api/admin/onboarding-clip/$step'
+      fullPath: '/api/admin/onboarding-clip/$step'
+      preLoaderRoute: typeof ApiAdminOnboardingClipStepRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -588,6 +609,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiWebhooksResendRoute: ApiWebhooksResendRoute,
   ApiWebhooksStripeRoute: ApiWebhooksStripeRoute,
+  ApiAdminOnboardingClipStepRoute: ApiAdminOnboardingClipStepRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

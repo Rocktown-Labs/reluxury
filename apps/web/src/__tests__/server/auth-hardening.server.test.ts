@@ -5,6 +5,7 @@ import {
   getMailTransportMode,
   sendAppEmail,
 } from "@reluxury/auth/mail";
+import { readBusinessContact } from "@reluxury/db";
 import * as schema from "@reluxury/db/schema";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -20,6 +21,8 @@ import {
   vi,
 } from "vitest";
 
+import { getOnboarding, saveOnboardingStep } from "@/functions/onboarding";
+import type { Onboarding } from "@/functions/onboarding";
 import { acceptOwnerSetup, requestOwnerSetup } from "@/functions/owner-setup";
 import {
   acceptStaffInvite,
@@ -56,6 +59,7 @@ vi.mock("@tanstack/react-start", () => ({
     },
   }),
 }));
+vi.mock("@tanstack/react-start/server", () => ({ setResponseHeader: vi.fn() }));
 vi.mock("@reluxury/env/server", () => ({ env: hoisted.env }));
 vi.mock("@/lib/audit", () => ({ auditAction: vi.fn() }));
 vi.mock("@/middleware/auth", () => ({ authMiddleware: {} }));
@@ -826,5 +830,62 @@ describe("payment notification outbox dispatch", () => {
         "select status from notification_outbox where id='outbox-1'"
       )
     ).toEqual([{ status: "sent" }]);
+  });
+});
+
+describe("private owner onboarding", () => {
+  it("rejects anonymous users, customers, restricted staff and inactive owners", async () => {
+    const cases = [
+      { session: null },
+      sessionContext({ email: "qa@example.invalid", id: "qa" }),
+      sessionContext(ownerUser, { staff: { ...ownerStaff, role: "tailor" } }),
+      sessionContext(ownerUser, { staff: { ...ownerStaff, isActive: false } }),
+      sessionContext(ownerUser, { banned: true, staff: ownerStaff }),
+    ];
+    for (const context of cases) {
+      await expect(call(getOnboarding, { context })).rejects.toThrow(
+        "Forbidden"
+      );
+      await expect(
+        call(saveOnboardingStep, {
+          context,
+          data: { patch: { confirmed: true }, step: "profile" },
+        })
+      ).rejects.toThrow("Forbidden");
+    }
+  });
+
+  it("preserves concurrent field edits and exposes owner progress read-only to admins", async () => {
+    const context = sessionContext(ownerUser, { staff: ownerStaff });
+    const save = (patch: object) =>
+      call(saveOnboardingStep, { context, data: { patch, step: "profile" } });
+    await Promise.all([
+      save({ confirmed: true }),
+      save({ help: true, note: "Check the hours" }),
+    ]);
+    const admin = sessionContext(
+      { email: "qa-admin@example.invalid", id: "qa-admin" },
+      { staff: { ...ownerStaff, id: "qa-admin", role: "admin" } }
+    );
+    vi.mocked(readBusinessContact).mockResolvedValueOnce({
+      address: "Fixture address",
+      businessName: "Fixture store",
+      email: "store@example.invalid",
+      hours: "9 to 5",
+      phone: "555-0100",
+    });
+    const data = await call<Onboarding>(getOnboarding, { context: admin });
+    expect(data.owners[0]?.steps.profile).toEqual({
+      confirmed: true,
+      help: true,
+      note: "Check the hours",
+    });
+    expect(data.snapshot.stripeConfigured).toBe(false);
+    await expect(
+      call(saveOnboardingStep, {
+        context: admin,
+        data: { patch: { confirmed: false }, step: "profile" },
+      })
+    ).rejects.toThrow("Forbidden");
   });
 });
