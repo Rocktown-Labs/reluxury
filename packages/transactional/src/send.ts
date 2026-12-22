@@ -52,7 +52,7 @@ export function welcomeHtml(props: {
 
 export function otpCodeHtml(props: { code: string; expiresInMinutes: number }) {
   const code = escapeHtml(props.code);
-  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><h1 style="font-size:22px">Your sign-in code</h1><p>Enter this six-digit code to sign in or create your ReLUXURY account:</p><p style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;margin:24px 0">${code}</p><p>This code expires in ${escapeHtml(props.expiresInMinutes)} minutes and can only be used once.</p><p style="color:#6b6259;font-size:12px">If you did not request this code, you can ignore this email.</p></div>`;
+  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><div style="background:#0a0a0a;color:#d4af77;padding:24px;text-align:center;font-weight:700;letter-spacing:4px">ReLUXURY</div><h1 style="font-size:22px">Your sign-in code</h1><p>Enter this ${props.code.length}-digit code to sign in or create your ReLUXURY account:</p><p style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;margin:24px 0">${code}</p><p>This code expires in ${escapeHtml(props.expiresInMinutes)} minutes and can only be used once.</p><p style="color:#6b6259;font-size:12px">If you did not request this code, you can ignore this email.</p></div>`;
 }
 
 export function staffInvitationHtml(props: {

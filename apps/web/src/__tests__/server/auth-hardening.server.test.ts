@@ -1388,6 +1388,86 @@ describe("passwordless email OTP signup and sign-in", () => {
     expect(result.body?.code).toBe("CAPTCHA_FAILED");
   });
 
+  it("returns a retryable error without consuming OTP state when production mail is unconfigured", async () => {
+    const originalFetch = globalThis.fetch;
+    hoisted.env.MAIL_MODE = "cloudflare";
+    hoisted.env.TURNSTILE_SECRET_KEY = "turnstile-test-secret";
+    delete hoisted.env.EMAIL;
+    globalThis.fetch = vi.fn(async () => ({
+      json: async () => ({
+        action: "login",
+        hostname: "pr-18.reluxury.shop",
+        success: true,
+      }),
+      ok: true,
+    })) as unknown as typeof fetch;
+    try {
+      const result = await requestOtp(
+        "no-mail@example.invalid",
+        "198.51.100.11",
+        "valid-token"
+      );
+      expect(result.status).toBe(503);
+      expect(result.body?.code).toBe("OTP_DELIVERY_UNAVAILABLE");
+      expect(
+        await queryAll(
+          "select id from email_otp_codes where email=?",
+          "no-mail@example.invalid"
+        )
+      ).toHaveLength(0);
+      expect(
+        await queryAll(
+          "select key from email_otp_rate_limits where key like '%no-mail@example.invalid%'"
+        )
+      ).toHaveLength(0);
+      expect(await captures()).toHaveLength(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete hoisted.env.TURNSTILE_SECRET_KEY;
+    }
+  });
+
+  it("discards an undelivered code and releases cooldown when the mail provider fails", async () => {
+    const originalFetch = globalThis.fetch;
+    hoisted.env.MAIL_MODE = "cloudflare";
+    hoisted.env.EMAIL = { send: hoisted.emailSend };
+    hoisted.env.TURNSTILE_SECRET_KEY = "turnstile-test-secret";
+    hoisted.emailSend.mockRejectedValue(new Error("provider down"));
+    globalThis.fetch = vi.fn(async () => ({
+      json: async () => ({
+        action: "login",
+        hostname: "pr-18.reluxury.shop",
+        success: true,
+      }),
+      ok: true,
+    })) as unknown as typeof fetch;
+    try {
+      const result = await requestOtp(
+        "mail-fail@example.invalid",
+        "198.51.100.12",
+        "valid-token"
+      );
+      expect(result.status).toBe(503);
+      expect(result.body?.code).toBe("OTP_DELIVERY_UNAVAILABLE");
+      expect(
+        await queryAll(
+          "select id from email_otp_codes where email=?",
+          "mail-fail@example.invalid"
+        )
+      ).toHaveLength(0);
+      expect(
+        await queryAll(
+          "select key from email_otp_rate_limits where key=?",
+          "cooldown:mail-fail@example.invalid"
+        )
+      ).toHaveLength(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete hoisted.env.EMAIL;
+      delete hoisted.env.TURNSTILE_SECRET_KEY;
+    }
+  });
+
   it("supports invite acceptance, staff routing and revoked-staff sign-in", async () => {
     const email = "invitee-otp@example.invalid";
     await call(adminInviteStaff, {

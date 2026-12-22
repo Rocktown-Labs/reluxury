@@ -14,7 +14,12 @@ import { setSessionCookie } from "better-auth/cookies";
 import { and, eq, gt, gte, isNull, lt, sql } from "drizzle-orm";
 import * as z from "zod";
 
-import { getConfiguredAdminEmails, sendAppEmail } from "./mail";
+import {
+  getConfiguredAdminEmails,
+  isMailDeliveryConfigured,
+  isProductionMailRuntime,
+  sendAppEmail,
+} from "./mail";
 import {
   OTP_LENGTH,
   OTP_RESEND_COOLDOWN_SECONDS,
@@ -73,15 +78,34 @@ function readRuntimeEnvValue(name: string): string {
   }
 }
 
-function isProductionMailRuntime(): boolean {
-  return readRuntimeEnvValue("MAIL_MODE") === "cloudflare";
-}
-
 function isAllowedTurnstileHostname(hostname: string): boolean {
-  if (hostname === "localhost" || hostname === "127.0.0.1") {
+  const normalized = hostname.toLowerCase();
+  if (normalized === "reluxury.shop" || normalized.endsWith(".reluxury.shop")) {
     return true;
   }
-  return hostname === "reluxury.shop" || hostname.endsWith(".reluxury.shop");
+  if (
+    !isProductionMailRuntime() &&
+    (normalized === "localhost" || normalized === "127.0.0.1")
+  ) {
+    return true;
+  }
+  const runtime = env as unknown as {
+    BETTER_AUTH_URL?: string;
+    CORS_ORIGIN?: string;
+  };
+  for (const candidate of [runtime.BETTER_AUTH_URL, runtime.CORS_ORIGIN]) {
+    if (!candidate) {
+      continue;
+    }
+    try {
+      if (new URL(candidate).hostname.toLowerCase() === normalized) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed configured origins.
+    }
+  }
+  return false;
 }
 
 async function verifyCaptchaToken(
@@ -144,13 +168,26 @@ async function verifyCaptchaToken(
 }
 
 function generateOtp(): string {
-  // Rejection sampling keeps all 1,000,000 six-digit codes uniform.
-  const limit = 4_294_000_000;
+  // Rejection sampling keeps all OTP_LENGTH-digit codes uniform.
+  const modulus = 10 ** OTP_LENGTH;
+  const limit = Math.floor(0xff_ff_ff_ff / modulus) * modulus;
   let value = limit;
   while (value >= limit) {
     value = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0;
   }
-  return String(value % 1_000_000).padStart(OTP_LENGTH, "0");
+  return String(value % modulus).padStart(OTP_LENGTH, "0");
+}
+
+const OTP_STATE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+async function pruneStaleOtpState(db: AuthDb, now: Date): Promise<void> {
+  const staleBefore = new Date(now.getTime() - OTP_STATE_RETENTION_MS);
+  await db
+    .delete(emailOtpCodes)
+    .where(lt(emailOtpCodes.expiresAt, staleBefore));
+  await db
+    .delete(emailOtpRateLimits)
+    .where(lt(emailOtpRateLimits.windowStartedAt, staleBefore));
 }
 
 async function hashOtp(
@@ -354,6 +391,18 @@ export const requestOtp = createAuthEndpoint(
 
     await verifyCaptchaToken(ctx.body.turnstileToken, ip);
 
+    if (!isMailDeliveryConfigured()) {
+      // Fail before consuming rate budget or checking account existence so a
+      // misconfigured mail binding cannot silently strand every user.
+      throw APIError.from("SERVICE_UNAVAILABLE", {
+        code: "OTP_DELIVERY_UNAVAILABLE",
+        message:
+          "Email delivery is temporarily unavailable. Please try again later.",
+      });
+    }
+
+    await pruneStaleOtpState(db, now);
+
     const emailLimit = await consumeRateLimit(
       db,
       `request:email:${email}`,
@@ -388,6 +437,7 @@ export const requestOtp = createAuthEndpoint(
     if (!blocked) {
       const code = generateOtp();
       const codeHash = await hashOtp(ctx.context.secret, email, code);
+      const codeId = crypto.randomUUID();
       const expiresAt = new Date(now.getTime() + OTP_TTL_SECONDS * 1000);
       // Resending atomically invalidates any previous unconsumed code and
       // inserts the new one, so only one code can be active per inbox.
@@ -407,17 +457,10 @@ export const requestOtp = createAuthEndpoint(
           createdAt: now,
           email,
           expiresAt,
-          id: crypto.randomUUID(),
+          id: codeId,
           requestIp: ip,
         }),
       ]);
-      const staleBefore = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      await db
-        .delete(emailOtpCodes)
-        .where(lt(emailOtpCodes.expiresAt, staleBefore));
-      await db
-        .delete(emailOtpRateLimits)
-        .where(lt(emailOtpRateLimits.windowStartedAt, staleBefore));
       const result = await sendAppEmail({
         from: EMAIL_FROM.noreply,
         html: otpCodeHtml({
@@ -429,8 +472,18 @@ export const requestOtp = createAuthEndpoint(
         to: email,
       });
       if (!result.ok) {
-        // Never log the code or the message HTML.
+        // Never log the code or the message HTML. Discard the undelivered
+        // code and release the cooldown so the user can retry immediately.
         console.error("OTP email delivery failed");
+        await db.delete(emailOtpCodes).where(eq(emailOtpCodes.id, codeId));
+        await db
+          .delete(emailOtpRateLimits)
+          .where(eq(emailOtpRateLimits.key, `cooldown:${email}`));
+        throw APIError.from("SERVICE_UNAVAILABLE", {
+          code: "OTP_DELIVERY_UNAVAILABLE",
+          message:
+            "We couldn't send your code right now. Please try again in a moment.",
+        });
       }
     }
 
@@ -494,6 +547,7 @@ export const verifyOtp = createAuthEndpoint(
     const db = createDb() as AuthDb;
     const ip = getClientIp(ctx.headers);
 
+    await pruneStaleOtpState(db, now);
     await assertVerifyAllowed(db, email, ip, now);
 
     const existing = await ctx.context.internalAdapter.findUserByEmail(email);

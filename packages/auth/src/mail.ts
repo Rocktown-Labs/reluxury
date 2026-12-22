@@ -63,6 +63,21 @@ export function getMailTransportMode(
   return "capture";
 }
 
+export function isProductionMailRuntime(
+  runtime: RuntimeMailEnv = runtimeEnv()
+): boolean {
+  return runtime.MAIL_MODE === "cloudflare";
+}
+
+export function isMailDeliveryConfigured(
+  runtime: RuntimeMailEnv = runtimeEnv()
+): boolean {
+  return (
+    !isProductionMailRuntime(runtime) ||
+    getMailTransportMode(runtime) === "cloudflare"
+  );
+}
+
 function parseAddress(value: string): { email: string; name?: string } {
   const match = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(value);
   if (match) {

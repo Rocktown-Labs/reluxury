@@ -1,4 +1,8 @@
-import { OTP_LENGTH, OTP_TTL_SECONDS } from "@reluxury/auth/otp-shared";
+import {
+  OTP_LENGTH,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  OTP_TTL_SECONDS,
+} from "@reluxury/auth/otp-shared";
 import { Button } from "@reluxury/ui/components/button";
 import { Input } from "@reluxury/ui/components/input";
 import { Label } from "@reluxury/ui/components/label";
@@ -59,6 +63,7 @@ export default function PasswordlessAuthForm({
   const [isSending, setIsSending] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
   const [captchaKey, setCaptchaKey] = useState(0);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
@@ -68,7 +73,25 @@ export default function PasswordlessAuthForm({
 
   const resetCaptcha = () => {
     setTurnstileToken(null);
+    setCaptchaError(null);
     setCaptchaKey((key) => key + 1);
+  };
+
+  const handleTurnstileToken = (token: string) => {
+    setTurnstileToken(token);
+    setCaptchaError(null);
+  };
+
+  const handleTurnstileError = () => {
+    setTurnstileToken(null);
+    setCaptchaError(
+      "Verification failed to load. Retry the check before requesting a code."
+    );
+  };
+
+  const handleTurnstileExpire = () => {
+    setTurnstileToken(null);
+    setCaptchaError("Verification expired. Please complete the check again.");
   };
 
   useEffect(() => {
@@ -101,6 +124,10 @@ export default function PasswordlessAuthForm({
     if (isResend && cooldownRemaining > 0) {
       return;
     }
+    if (!turnstileToken) {
+      toast.error("Complete the verification check first");
+      return;
+    }
     setIsSending(true);
     try {
       const result = await readAuthResponse<RequestOtpResponse>(
@@ -128,7 +155,10 @@ export default function PasswordlessAuthForm({
           Math.round((result.data.expiresInSeconds ?? OTP_TTL_SECONDS) / 60)
         )
       );
-      setCooldownUntil(Date.now() + (result.data.cooldownSeconds ?? 60) * 1000);
+      setCooldownUntil(
+        Date.now() +
+          (result.data.cooldownSeconds ?? OTP_RESEND_COOLDOWN_SECONDS) * 1000
+      );
       resetCaptcha();
       toast.success(`Check your email for a ${OTP_LENGTH}-digit code`);
     } catch {
@@ -249,16 +279,32 @@ export default function PasswordlessAuthForm({
               />
             </div>
             <TurnstileWidget
+              key={captchaKey}
               action="login"
-              onError={() => setTurnstileToken(null)}
-              onExpire={() => setTurnstileToken(null)}
-              onToken={setTurnstileToken}
+              onError={handleTurnstileError}
+              onExpire={handleTurnstileExpire}
+              onToken={handleTurnstileToken}
               resetKey={captchaKey}
             />
+            {captchaError ? (
+              <>
+                <p className="text-center text-xs text-destructive">
+                  {captchaError}
+                </p>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={resetCaptcha}
+                >
+                  Retry check
+                </Button>
+              </>
+            ) : null}
             <Button
               type="submit"
               className="w-full"
-              disabled={isSending || !email.trim()}
+              disabled={isSending || !email.trim() || !turnstileToken}
             >
               {isSending ? "Sending..." : "Email me a code"}
             </Button>
@@ -302,16 +348,32 @@ export default function PasswordlessAuthForm({
               Need a new code? Complete the check below, then resend.
             </p>
             <TurnstileWidget
+              key={captchaKey}
               action="login"
-              onError={() => setTurnstileToken(null)}
-              onExpire={() => setTurnstileToken(null)}
-              onToken={setTurnstileToken}
+              onError={handleTurnstileError}
+              onExpire={handleTurnstileExpire}
+              onToken={handleTurnstileToken}
               resetKey={captchaKey}
             />
+            {captchaError ? (
+              <>
+                <p className="text-center text-xs text-destructive">
+                  {captchaError}
+                </p>
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  onClick={resetCaptcha}
+                >
+                  Retry check
+                </Button>
+              </>
+            ) : null}
             <Button
               type="button"
               variant="link"
-              disabled={isSending || cooldownRemaining > 0}
+              disabled={isSending || cooldownRemaining > 0 || !turnstileToken}
               onClick={() => void requestCode(true)}
             >
               {resendLabel}

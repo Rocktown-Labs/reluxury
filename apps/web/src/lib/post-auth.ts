@@ -22,7 +22,11 @@ export function mergeGuestCartAfterSignIn(): Promise<boolean> {
   pendingMerge = (async () => {
     try {
       await mergeGuestCartIntoUserCart({ data: { items: guestCart } });
-      clearGuestCart();
+      try {
+        clearGuestCart();
+      } catch {
+        // Storage unavailable, but the server already merged the cart.
+      }
       return true;
     } catch {
       // Keep the local cart so a later sign-in or page load can retry.

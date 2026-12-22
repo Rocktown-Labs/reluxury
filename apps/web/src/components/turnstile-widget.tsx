@@ -40,8 +40,12 @@ function waitForTurnstileScript(script: HTMLScriptElement): Promise<boolean> {
       clearTimeout(timer);
       script.removeEventListener("load", onLoad);
       script.removeEventListener("error", onError);
-      if (!loaded) {
+      if (loaded) {
+        script.dataset.reluxuryTurnstileLoaded = "true";
+        delete script.dataset.reluxuryTurnstileFailed;
+      } else {
         script.dataset.reluxuryTurnstileFailed = "true";
+        delete script.dataset.reluxuryTurnstileLoaded;
       }
       // oxlint-disable-next-line promise/no-multiple-resolved -- settled guards single resolution
       resolve(loaded);
@@ -68,10 +72,15 @@ function loadTurnstileScript(): Promise<boolean> {
     `script[src="${TURNSTILE_SCRIPT_SRC}"]`
   );
   if (existing) {
-    if (existing.dataset.reluxuryTurnstileFailed === "true") {
-      return Promise.resolve(false);
+    const settledWithoutApi =
+      existing.dataset.reluxuryTurnstileFailed === "true" ||
+      existing.dataset.reluxuryTurnstileLoaded === "true";
+    if (!settledWithoutApi) {
+      return waitForTurnstileScript(existing);
     }
-    return waitForTurnstileScript(existing);
+    // A previous load failed or finished without initializing the API; drop
+    // the stale tag so this mount can retry with a fresh script.
+    existing.remove();
   }
   const script = document.createElement("script");
   script.src = TURNSTILE_SCRIPT_SRC;
