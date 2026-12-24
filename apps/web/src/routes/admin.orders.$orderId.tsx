@@ -196,9 +196,12 @@ function AdminOrderDetailComponent() {
       setRates(data.rates || []);
       if (data.rates && data.rates.length > 0) {
         // Sort cheapest first and select it
-        const [cheapest] = [...data.rates].toSorted(
-          (a, b) => Number.parseFloat(a.amount) - Number.parseFloat(b.amount)
-        );
+        const [cheapest] = [...data.rates]
+          // Older Safari versions do not support toSorted().
+          // oxlint-disable-next-line unicorn/no-array-sort
+          .sort(
+            (a, b) => Number.parseFloat(a.amount) - Number.parseFloat(b.amount)
+          );
         setSelectedRateId(cheapest.objectId);
         toast.success(`Found ${data.rates.length} rates`);
       } else {

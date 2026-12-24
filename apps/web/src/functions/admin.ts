@@ -62,6 +62,39 @@ const IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SHIPPO_API_KEY_SETTING = "shippo_api_key";
+const PRODUCT_LINKED_TO_ORDER_MESSAGE =
+  "Products linked to orders cannot be deleted";
+
+function isForeignKeyConstraintError(error: unknown): boolean {
+  let currentError: unknown = error;
+  while (currentError && typeof currentError === "object") {
+    const candidate = currentError as {
+      cause?: unknown;
+      code?: unknown;
+      message?: unknown;
+    };
+    if (
+      candidate.code === "SQLITE_CONSTRAINT_FOREIGNKEY" ||
+      (typeof candidate.message === "string" &&
+        candidate.message.includes("FOREIGN KEY constraint failed"))
+    ) {
+      return true;
+    }
+    currentError = candidate.cause;
+  }
+  return false;
+}
+
+async function getLinkedOrderProducts(
+  db: AppDb,
+  productIds: string[]
+): Promise<{ id: string; title: string }[]> {
+  const linkedOrderItems = await db
+    .select({ id: orderItems.productId, title: orderItems.title })
+    .from(orderItems)
+    .where(inArray(orderItems.productId, productIds));
+  return [...new Map(linkedOrderItems.map((item) => [item.id, item])).values()];
+}
 
 function decodeBase64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
@@ -386,16 +419,32 @@ export const adminDeleteProduct = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "products.manage");
-    const db = createDb();
-    await db.delete(productImages).where(eq(productImages.productId, id));
-    await db.delete(products).where(eq(products.id, id));
+    const db = requireDb(createDb());
+    const [linkedOrderProduct] = await getLinkedOrderProducts(db, [id]);
+    if (linkedOrderProduct) {
+      return {
+        message: `“${linkedOrderProduct.title}” is linked to an order and cannot be deleted.`,
+        success: false as const,
+      };
+    }
+    try {
+      await db.delete(products).where(eq(products.id, id));
+    } catch (error) {
+      if (isForeignKeyConstraintError(error)) {
+        return {
+          message: PRODUCT_LINKED_TO_ORDER_MESSAGE,
+          success: false as const,
+        };
+      }
+      throw error;
+    }
     await auditAction({
       action: "product.deleted",
       actorUserId: context.session?.user.id,
       entityId: id ?? undefined,
       entityType: "product",
     });
-    return { success: true };
+    return { message: null, success: true as const };
   });
 
 export const adminBulkDeleteProducts = createServerFn({ method: "POST" })
@@ -403,16 +452,33 @@ export const adminBulkDeleteProducts = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context, data: ids }) => {
     requireStaffPermission(context, "products.manage");
-    const db = createDb();
+    const db = requireDb(createDb());
+    const linkedOrderProducts = await getLinkedOrderProducts(db, ids);
+    if (linkedOrderProducts.length > 0) {
+      const shownTitles = linkedOrderProducts
+        .slice(0, 3)
+        .map((product) => `“${product.title}”`)
+        .join(", ");
+      const remainingCount = linkedOrderProducts.length - 3;
+      const moreText =
+        remainingCount > 0 ? `, plus ${remainingCount} more` : "";
+      return {
+        deleted: 0,
+        message: `Products linked to orders cannot be deleted: ${shownTitles}${moreText}.`,
+        success: false as const,
+      };
+    }
     try {
-      await db
-        .delete(productImages)
-        .where(inArray(productImages.productId, ids));
       await db.delete(products).where(inArray(products.id, ids));
-    } catch {
-      throw new Error(
-        "Some products are linked to orders and cannot be deleted"
-      );
+    } catch (error) {
+      if (isForeignKeyConstraintError(error)) {
+        return {
+          deleted: 0,
+          message: PRODUCT_LINKED_TO_ORDER_MESSAGE,
+          success: false as const,
+        };
+      }
+      throw error;
     }
     await auditAction({
       action: "product.bulk_deleted",
@@ -420,7 +486,7 @@ export const adminBulkDeleteProducts = createServerFn({ method: "POST" })
       details: { count: ids.length },
       entityType: "product",
     });
-    return { deleted: ids.length };
+    return { deleted: ids.length, message: null, success: true as const };
   });
 
 export const adminUploadProductImage = createServerFn({ method: "POST" })

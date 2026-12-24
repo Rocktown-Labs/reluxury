@@ -1,11 +1,11 @@
 import { Button } from "@reluxury/ui/components/button";
+import { useQuery } from "@tanstack/react-query";
 import {
   Outlet,
   createFileRoute,
   useRouterState,
 } from "@tanstack/react-router";
 import { Calendar } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 
 import EventCard from "@/components/event-card";
 import { getEvents } from "@/functions/store";
@@ -28,17 +28,22 @@ function EventsComponent() {
   if (pathname !== "/events" && pathname !== "/events/") {
     return <Outlet />;
   }
-  const sortedEvents = [...events].toSorted((a, b) => {
-    const aDate = getDateValue(a.startDate) ?? 0;
-    const bDate = getDateValue(b.startDate) ?? 0;
-    return aDate - bDate;
-  });
+  const sortedEvents = [...events]
+    // Older Safari versions do not support toSorted().
+    // oxlint-disable-next-line unicorn/no-array-sort
+    .sort((a, b) => {
+      const aDate = getDateValue(a.startDate) ?? 0;
+      const bDate = getDateValue(b.startDate) ?? 0;
+      return aDate - bDate;
+    });
   const upcoming = sortedEvents.filter((event) =>
     isUpcomingWorkshop(event.startDate)
   );
   const past = sortedEvents
     .filter((event) => !isUpcomingWorkshop(event.startDate))
-    .toReversed();
+    // Older Safari versions do not support toReversed(). This filter created a copy.
+    // oxlint-disable-next-line unicorn/no-array-reverse -- ES2022 target
+    .reverse();
 
   return (
     <div className="flex flex-col">
