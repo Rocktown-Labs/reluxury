@@ -28,6 +28,13 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
       | { address?: string; businessName?: string; phone?: string }
       | null
       | undefined;
+    const traceData = loaderData?.traceData;
+    const traceMeta = Object.entries(traceData ?? {}).flatMap(
+      ([name, content]) =>
+        (name === "sentry-trace" || name === "baggage") && content
+          ? [{ content, name }]
+          : []
+    );
     const streetAddress =
       contact?.address?.split("\n")[0] ?? "14217 Corvallis Rd, Ste F";
     return {
@@ -56,6 +63,7 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
         },
       ],
       meta: [
+        ...traceMeta,
         {
           charSet: "utf-8",
         },
@@ -147,10 +155,11 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
     };
   },
   loader: async () => {
+    const traceData = Sentry.getTraceData();
     try {
-      return { contact: await getFooterContact() };
+      return { contact: await getFooterContact(), traceData };
     } catch {
-      return { contact: null };
+      return { contact: null, traceData };
     }
   },
 });
