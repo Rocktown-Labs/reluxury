@@ -488,10 +488,12 @@ export const alterationBookingsRelations = relations(
     assignee: one(user, {
       fields: [alterationBookings.assignedUserId],
       references: [user.id],
+      relationName: "alterationAssignee",
     }),
     user: one(user, {
       fields: [alterationBookings.userId],
       references: [user.id],
+      relationName: "alterationCustomer",
     }),
   })
 );

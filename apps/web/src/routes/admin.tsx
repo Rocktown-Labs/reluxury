@@ -1202,7 +1202,9 @@ function DashboardStats({
       const start = new Date(event.startDate).getTime();
       return !Number.isNaN(start) && start >= now;
     })
-    .toSorted(
+    // Older Safari versions do not support toSorted(). This filter created a copy.
+    // oxlint-disable-next-line unicorn/no-array-sort
+    .sort(
       (a: any, b: any) =>
         new Date(a.startDate).getTime() - new Date(b.startDate).getTime()
     )
@@ -1212,7 +1214,9 @@ function DashboardStats({
     .slice(0, 5);
   const lowStockProducts = (products ?? [])
     .filter((product: any) => (product.quantity ?? 0) <= lowStockThreshold)
-    .toSorted((a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0));
+    // Older Safari versions do not support toSorted(). This filter created a copy.
+    // oxlint-disable-next-line unicorn/no-array-sort
+    .sort((a: any, b: any) => (a.quantity ?? 0) - (b.quantity ?? 0));
   const lowStockCount = lowStockProducts.length;
   const topLowStock = lowStockProducts.slice(0, 5);
 
@@ -1889,7 +1893,11 @@ function ProductsAdmin({
       return;
     }
     try {
-      await adminDeleteProduct({ data: id });
+      const result = await adminDeleteProduct({ data: id });
+      if (!result.success) {
+        toast.error(result.message);
+        return;
+      }
       await queryClient.invalidateQueries({
         queryKey: adminProductsQueryOptions().queryKey,
       });
@@ -1923,7 +1931,11 @@ function ProductsAdmin({
       return;
     }
     try {
-      await adminBulkDeleteProducts({ data: selectedIds });
+      const result = await adminBulkDeleteProducts({ data: selectedIds });
+      if (!result.success) {
+        toast.error(result.message);
+        return;
+      }
       setSelectedIds([]);
       await queryClient.invalidateQueries({
         queryKey: adminProductsQueryOptions().queryKey,
