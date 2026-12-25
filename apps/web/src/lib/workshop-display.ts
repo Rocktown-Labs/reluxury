@@ -14,14 +14,82 @@ function toDate(value: DateInput): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function studioFormatter(options: Intl.DateTimeFormatOptions) {
+  const key = JSON.stringify(options);
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      ...options,
+      timeZone: STUDIO_TIME_ZONE,
+    });
+    formatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 function format(value: DateInput, options: Intl.DateTimeFormatOptions) {
   const date = toDate(value);
-  return date
-    ? new Intl.DateTimeFormat("en-US", {
-        ...options,
-        timeZone: STUDIO_TIME_ZONE,
-      }).format(date)
-    : "";
+  return date ? studioFormatter(options).format(date) : "";
+}
+
+const WALL_CLOCK: Intl.DateTimeFormatOptions = {
+  day: "2-digit",
+  hour: "2-digit",
+  hourCycle: "h23",
+  minute: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+};
+
+function wallClock(date: Date) {
+  const parts: Record<string, string> = {};
+  for (const part of studioFormatter(WALL_CLOCK).formatToParts(date)) {
+    parts[part.type] = part.value;
+  }
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
+  };
+}
+
+/** "2027-01-09" in studio time, for <input type="date">. */
+export function studioDateInput(value: DateInput) {
+  const date = toDate(value);
+  return date ? wallClock(date).date : "";
+}
+
+/** "10:00" in studio time, for <input type="time">. */
+export function studioTimeInput(value: DateInput) {
+  const date = toDate(value);
+  return date ? wallClock(date).time : "";
+}
+
+/**
+ * Reads a date + time typed in studio time and returns the real instant, so
+ * an admin travelling outside Central time still saves the class time they
+ * meant.
+ */
+export function fromStudioInput(date: string, time: string): Date {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
+  const target = Date.UTC(
+    year ?? 0,
+    (month ?? 1) - 1,
+    day ?? 1,
+    hour ?? 0,
+    minute ?? 0
+  );
+  const offsetAt = (instant: number) => {
+    const wall = wallClock(new Date(instant));
+    const asUtc = Date.parse(`${wall.date}T${wall.time}:00Z`);
+    return asUtc - instant;
+  };
+  let instant = target - offsetAt(target);
+  // A second pass settles the hour around daylight-saving changes.
+  instant = target - offsetAt(instant);
+  return new Date(instant);
 }
 
 /** "Jan 9" */
@@ -41,11 +109,19 @@ export const dayDate = (value: DateInput, withYear = false) =>
 export const clockTime = (value: DateInput) =>
   format(value, { hour: "numeric", minute: "2-digit" });
 
-/** "10:00 AM – 12:00 PM", or just the start when there is no end. */
+/**
+ * "10:00 AM – 12:00 PM", or just the start when there is no end. A class
+ * that ends on a later day keeps that day visible: "10:00 AM – Jan 10 2:00 PM".
+ */
 export function timeRange(start: DateInput, end: DateInput) {
   const from = clockTime(start);
   const to = clockTime(end);
-  return to ? `${from} – ${to}` : from;
+  if (!to) {
+    return from;
+  }
+  const endDay =
+    shortDate(start) === shortDate(end) ? "" : `${shortDate(end)} `;
+  return `${from} – ${endDay}${to}`;
 }
 
 /** "Sat, Jan 9 · 10:00 AM – 12:00 PM" */
@@ -89,6 +165,9 @@ const BULLET_PATTERN = /^\s*(?:[-*•✓]|\d+[.)])\s+/;
  * Lines that start with "-", "•", "*", "✓" or "1." become bullets; raw URLs
  * are dropped so the page never shows a bare link.
  */
+// Repeated lines add nothing and would collide as React keys.
+const unique = (items: string[]) => [...new Set(items)];
+
 export function parseWorkshopDescription(description: string | null) {
   const about: string[] = [];
   const learn: string[] = [];
@@ -116,7 +195,7 @@ export function parseWorkshopDescription(description: string | null) {
     .split(/\n{2,}/)
     .map((paragraph) => paragraph.replaceAll("\n", " ").trim())
     .filter(Boolean);
-  return { learn, paragraphs };
+  return { learn: unique(learn), paragraphs: unique(paragraphs) };
 }
 
 /** First sentence-ish line of a description for cards. */

@@ -47,32 +47,47 @@ import {
   money,
   perksSummary,
   shortDate,
+  fromStudioInput,
+  studioDateInput,
+  studioTimeInput,
   timeRange,
 } from "@/lib/workshop-display";
 import { reservedSeats } from "@/lib/workshops";
 
 type AdminEvent = Awaited<ReturnType<typeof adminGetEvents>>[number];
 
-const PERK_OPTIONS = [
+type PerkKey = AdminMembershipPlan["perks"][number];
+
+// Short pill labels for the plan form; keys match MEMBERSHIP_PERKS on the server.
+const PERK_OPTIONS: { key: PerkKey; label: string }[] = [
   { key: "fabric", label: "Fabric & equipment" },
   { key: "open_studio", label: "Open studio" },
   { key: "priority", label: "Priority booking" },
-] as const;
-type PerkKey = (typeof PERK_OPTIONS)[number]["key"];
+];
 
-const pad = (value: number) => String(value).padStart(2, "0");
-const dateInput = (date: Date) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-const timeInput = (date: Date) =>
-  `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-const slugFrom = (title: string, date: string) =>
-  `${title
+// events.slug is unique: date + start time keeps two sessions of the same
+// class on one day apart.
+const slugFrom = (title: string, date: string, time: string) => {
+  const base = title
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-+|-+$/g, "")
-    .slice(0, 60)}-${date}`;
+    .slice(0, 60);
+  return `${base || "workshop"}-${date}-${time.replace(":", "")}`;
+};
 
 const sum = (values: number[]) => values.reduce((total, n) => total + n, 0);
+
+async function refreshMemberships() {
+  await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: adminMembershipPlansQueryOptions().queryKey,
+    }),
+    queryClient.invalidateQueries({
+      queryKey: workshopOffersQueryOptions().queryKey,
+    }),
+  ]);
+}
 
 async function refreshWorkshops() {
   await Promise.all([
@@ -155,15 +170,13 @@ function WorkshopDialog({
     if (!existing) {
       return emptyWorkshop;
     }
-    const start = new Date(existing.startDate);
-    const end = existing.endDate ? new Date(existing.endDate) : null;
     return {
       capacity: existing.capacity ? String(existing.capacity) : "",
-      date: dateInput(start),
+      date: studioDateInput(existing.startDate),
       description: existing.description ?? "",
-      end: end ? timeInput(end) : "",
+      end: studioTimeInput(existing.endDate),
       price: String(existing.price),
-      start: timeInput(start),
+      start: studioTimeInput(existing.startDate),
       title: existing.title,
     };
   });
@@ -176,8 +189,9 @@ function WorkshopDialog({
       toast.error("Title, date and start time are required");
       return;
     }
-    const startDate = new Date(`${form.date}T${form.start}`);
-    const endDate = form.end ? new Date(`${form.date}T${form.end}`) : null;
+    // Inputs are studio (Central) time, matching how the table shows them.
+    const startDate = fromStudioInput(form.date, form.start);
+    const endDate = form.end ? fromStudioInput(form.date, form.end) : null;
     if (endDate && endDate <= startDate) {
       toast.error("End time must be after the start time");
       return;
@@ -209,7 +223,7 @@ function WorkshopDialog({
           data: {
             ...payload,
             endDate: endDate?.toISOString(),
-            slug: slugFrom(payload.title, form.date),
+            slug: slugFrom(payload.title, form.date, form.start),
           },
         });
         toast.success("Workshop created");
@@ -372,13 +386,18 @@ function BundleDialog({
       toast.error("Give the bundle a name");
       return;
     }
+    const price = Number.parseFloat(form.price);
+    if (!(price >= 0)) {
+      toast.error("Enter a bundle price (0 for free)");
+      return;
+    }
     setSaving(true);
     try {
       await adminSaveWorkshopBundle({
         data: {
           eventIds: form.eventIds,
           id: form.id,
-          price: Number.parseFloat(form.price) || 0,
+          price,
           title: form.title.trim(),
         },
       });
@@ -526,12 +545,7 @@ function PlanDialog({
       } else {
         toast.success("Plan saved (Stripe syncs when payments are enabled)");
       }
-      await queryClient.invalidateQueries({
-        queryKey: adminMembershipPlansQueryOptions().queryKey,
-      });
-      await queryClient.invalidateQueries({
-        queryKey: workshopOffersQueryOptions().queryKey,
-      });
+      await refreshMemberships();
       onClose();
     } catch (error) {
       toast.error(errorMessage(error, "Could not save the plan"));
@@ -719,12 +733,7 @@ export default function WorkshopsAdmin({ events }: { events: AdminEvent[] }) {
     try {
       const result = await adminDeleteMembershipPlan({ data: { id: plan.id } });
       toast.success(result.archived ? "Plan hidden" : "Plan deleted");
-      await queryClient.invalidateQueries({
-        queryKey: adminMembershipPlansQueryOptions().queryKey,
-      });
-      await queryClient.invalidateQueries({
-        queryKey: workshopOffersQueryOptions().queryKey,
-      });
+      await refreshMemberships();
     } catch (error) {
       toast.error(errorMessage(error, "Could not delete the plan"));
     }

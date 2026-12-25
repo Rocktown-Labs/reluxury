@@ -20,6 +20,8 @@ import type { AppDb } from "@/lib/db";
 import {
   ACTIVE_MEMBERSHIP_STATUSES,
   MEMBERSHIP_PERKS,
+  MEMBERSHIP_PERK_KEYS,
+  MIN_BUNDLE_WORKSHOPS,
   activeMembershipForUser,
   bundleSpots,
   creditBalance,
@@ -36,6 +38,7 @@ import {
   getStripeAppUrl,
   isStripeConfigured,
   retrieveStripePrice,
+  StripeRequestError,
   upsertStripeMembershipProduct,
 } from "@/lib/stripe";
 import { authMiddleware } from "@/middleware/auth";
@@ -173,6 +176,7 @@ export const getMyMembership = createServerFn({ method: "GET" })
       active: Boolean(membership),
       credits: membership ? Math.max(0, credits) : 0,
       periodEnd: membership?.currentPeriodEnd ?? null,
+      planId: membership?.planId ?? null,
       planName: membership?.planName ?? null,
       registeredEventIds: [...new Set(seats.map((seat) => seat.eventId))],
       signedIn: true as const,
@@ -216,23 +220,33 @@ export const bookWorkshopWithCredit = createServerFn({ method: "POST" })
     }
     const registrationId = crypto.randomUUID();
     try {
+      // insert().select() maps columns by schema order, so the selects
+      // below list them alphabetically like the schema does.
+      // Both inserts are conditional so a double click or second tab cannot
+      // book twice: the seat is only added when the member has no live seat,
+      // and the credit is only spent when that seat was actually added.
       await runBatch(db, [
-        db.insert(eventRegistrations).values({
-          eventId: event.id,
-          id: registrationId,
-          notes: "Booked with membership credit",
-          paymentStatus: "waived",
-          seats: 1,
-          status: "registered",
-          userId,
-        }),
-        db.insert(membershipCreditLedger).values({
-          delta: -1,
-          eventRegistrationId: registrationId,
-          id: crypto.randomUUID(),
-          subscriptionId: membership.id,
-          userId,
-        }),
+        db.insert(eventRegistrations).select(sql`
+          select cast(unixepoch('subsecond') * 1000 as integer) as created_at,
+            ${event.id} as event_id, ${registrationId} as id,
+            'Booked with membership credit' as notes, null as order_id,
+            'waived' as payment_status, 1 as seats, 'registered' as status,
+            ${userId} as user_id
+          where not exists (
+            select 1 from event_registrations
+            where event_id = ${event.id} and user_id = ${userId}
+              and status in ('pending_payment', 'registered')
+          )
+        `),
+        db.insert(membershipCreditLedger).select(sql`
+          select cast(unixepoch('subsecond') * 1000 as integer) as created_at,
+            -1 as delta, ${registrationId} as event_registration_id,
+            ${crypto.randomUUID()} as id, null as stripe_invoice_id,
+            ${membership.id} as subscription_id, ${userId} as user_id
+          where exists (
+            select 1 from event_registrations where id = ${registrationId}
+          )
+        `),
       ]);
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -245,6 +259,12 @@ export const bookWorkshopWithCredit = createServerFn({ method: "POST" })
         throw new Error("This workshop is full", { cause: error });
       }
       throw new Error("Could not book this workshop", { cause: error });
+    }
+    const booked = await db.query.eventRegistrations.findFirst({
+      where: eq(eventRegistrations.id, registrationId),
+    });
+    if (!booked) {
+      throw new Error("You already have a seat in this workshop");
     }
     return {
       credits: Math.max(0, await creditBalance(db, userId)),
@@ -263,7 +283,14 @@ async function syncPlanWithStripe(db: AppDb, plan: PlanRow): Promise<PlanRow> {
   });
   let priceId = plan.stripePriceId;
   if (priceId) {
-    const current = await retrieveStripePrice(priceId).catch(() => null);
+    // Only a missing Price means we need a new one; other failures surface
+    // as a sync error instead of churning Prices.
+    const current = await retrieveStripePrice(priceId).catch((error) => {
+      if (error instanceof StripeRequestError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    });
     const stale =
       !current ||
       current.product !== product.id ||
@@ -281,19 +308,20 @@ async function syncPlanWithStripe(db: AppDb, plan: PlanRow): Promise<PlanRow> {
       productId: product.id,
     });
     priceId = price.id;
-    // Existing subscribers stay on their old Price until they change plans;
-    // deactivating it only stops new checkouts from using it.
-    if (plan.stripePriceId && plan.stripePriceId !== price.id) {
-      await deactivateStripePrice(plan.stripePriceId).catch((error) => {
-        console.error("Could not deactivate old membership price", error);
-      });
-    }
   }
   const [updated] = await db
     .update(membershipPlans)
     .set({ stripePriceId: priceId, stripeProductId: product.id })
     .where(eq(membershipPlans.id, plan.id))
     .returning();
+  // Existing subscribers stay on their old Price until they change plans;
+  // deactivating it only stops new checkouts. Done after the new id is saved
+  // so the plan never points at an inactive Price.
+  if (plan.stripePriceId && plan.stripePriceId !== priceId) {
+    await deactivateStripePrice(plan.stripePriceId).catch((error) => {
+      console.error("Could not deactivate old membership price", error);
+    });
+  }
   return updated ?? plan;
 }
 
@@ -389,7 +417,7 @@ export const adminGetWorkshopBundles = createServerFn({ method: "GET" })
 export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
   .inputValidator(
     z.object({
-      eventIds: z.array(z.string().min(1)).min(2).max(20),
+      eventIds: z.array(z.string().min(1)).min(MIN_BUNDLE_WORKSHOPS).max(20),
       id: z.string().optional(),
       isActive: z.boolean().optional(),
       price: z.number().min(0).max(100_000),
@@ -401,7 +429,7 @@ export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
     requireStaffPermission(context, "workshops.manage");
     const db = requireDb(createDb());
     const eventIds = [...new Set<string>(data.eventIds)];
-    if (eventIds.length < 2) {
+    if (eventIds.length < MIN_BUNDLE_WORKSHOPS) {
       throw new Error("Pick at least two workshops to bundle");
     }
     const found = await db
@@ -415,11 +443,17 @@ export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
     const price = Math.round(data.price * 100) / 100;
     const statements = [];
     if (data.id) {
+      const existingBundle = await db.query.workshopBundles.findFirst({
+        where: eq(workshopBundles.id, data.id),
+      });
+      if (!existingBundle) {
+        throw new Error("Bundle not found");
+      }
       statements.push(
         db
           .update(workshopBundles)
           .set({
-            isActive: data.isActive ?? true,
+            ...(data.isActive === undefined ? {} : { isActive: data.isActive }),
             price,
             title: data.title,
           })
@@ -512,7 +546,9 @@ export const adminSaveMembershipPlan = createServerFn({ method: "POST" })
       isActive: z.boolean().optional(),
       monthlyPrice: z.number().min(1).max(10_000),
       name: z.string().trim().min(1).max(60),
-      perks: z.array(z.enum(["fabric", "open_studio", "priority"])).max(3),
+      perks: z
+        .array(z.enum(MEMBERSHIP_PERK_KEYS))
+        .max(MEMBERSHIP_PERK_KEYS.length),
     })
   )
   .middleware([authMiddleware])

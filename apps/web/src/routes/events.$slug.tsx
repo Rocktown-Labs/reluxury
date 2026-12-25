@@ -249,6 +249,7 @@ function EventDetailComponent() {
                         ? "1 credit available this month"
                         : `${credits} credits available this month`
                     }
+                    disabled={credits === 0}
                     label="Use 1 Credit"
                     onSelect={() => setPicked("credit")}
                     price="$0"

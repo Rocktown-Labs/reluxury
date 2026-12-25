@@ -1,10 +1,10 @@
 // Client-side booking actions shared by /events and /events/$slug. Each one
-// returns where the browser should go next so the route decides navigation.
+// returns a BookingStep; useBookingNavigation() follows it.
 
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
-import { addToCart } from "@/functions/cart";
+import { addToCart, getCart } from "@/functions/cart";
 import {
   bookWorkshopWithCredit,
   openMembershipBillingPortal,
@@ -12,6 +12,7 @@ import {
 } from "@/functions/memberships";
 import { startBundleCheckout } from "@/functions/orders";
 import { addToGuestCart, getGuestCart } from "@/lib/guest-cart";
+import { storeKeys } from "@/lib/queries";
 import { queryClient } from "@/lib/query-client";
 
 export type BookingStep =
@@ -33,9 +34,16 @@ export async function reserveSeats(
   signedIn: boolean
 ): Promise<BookingStep> {
   if (signedIn) {
-    for (const productId of eventIds) {
-      await addToCart({ data: { productId, quantity: 1, size: null } });
-    }
+    // addToCart adds to an existing line, so skip seats already in the cart.
+    const cart: { productId: string }[] = await getCart();
+    const inCart = new Set(cart.map((item) => item.productId));
+    await Promise.all(
+      eventIds
+        .filter((productId) => !inCart.has(productId))
+        .map((productId) =>
+          addToCart({ data: { productId, quantity: 1, size: null } })
+        )
+    );
     await refreshCart();
   } else {
     const inCart = new Set(getGuestCart().map((item) => item.productId));
@@ -65,12 +73,39 @@ export async function reserveBundle(
   return { kind: "internal", to: "/dashboard" };
 }
 
+export async function refreshMembership() {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: storeKeys.myMembership() }),
+    queryClient.invalidateQueries({ queryKey: storeKeys.workshopOffers() }),
+  ]);
+}
+
+/**
+ * Books each workshop with one credit. Every booking is its own atomic
+ * server call, so on a partial failure the message says what went through.
+ */
 export async function bookWithCredits(eventIds: string[]) {
+  let booked = 0;
+  let failure: unknown = null;
   for (const eventId of eventIds) {
-    await bookWorkshopWithCredit({ data: { eventId } });
+    try {
+      await bookWorkshopWithCredit({ data: { eventId } });
+      booked += 1;
+    } catch (error) {
+      failure = error;
+      break;
+    }
   }
-  await queryClient.invalidateQueries({ queryKey: ["my-membership"] });
-  await queryClient.invalidateQueries({ queryKey: ["workshop-offers"] });
+  await refreshMembership();
+  if (failure) {
+    const reason = errorMessage(failure, "Could not book with credits");
+    throw new Error(
+      booked > 0
+        ? `${booked} of ${eventIds.length} workshops booked. ${reason}`
+        : reason,
+      { cause: failure }
+    );
+  }
 }
 
 export async function subscribeToPlan(

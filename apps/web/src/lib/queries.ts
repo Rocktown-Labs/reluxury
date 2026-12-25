@@ -59,6 +59,7 @@ export const storeKeys = {
   featured: () => [...storeKeys.all, "featured"] as const,
   footerContact: () => [...storeKeys.all, "footerContact"] as const,
   myIntakes: () => [...storeKeys.all, "myIntakes"] as const,
+  myMembership: () => [...storeKeys.all, "myMembership"] as const,
   myShifts: () => [...storeKeys.all, "myShifts"] as const,
   newArrivals: () => [...storeKeys.all, "newArrivals"] as const,
   product: (slug: string) => [...storeKeys.all, "product", slug] as const,
@@ -67,6 +68,7 @@ export const storeKeys = {
   promotions: (location?: string) =>
     [...storeKeys.all, "promotions", location ?? "all"] as const,
   sizes: () => [...storeKeys.all, "sizes"] as const,
+  workshopOffers: () => [...storeKeys.all, "workshopOffers"] as const,
 };
 
 export const adminKeys = {
@@ -222,13 +224,13 @@ export const adminMembershipPlansQueryOptions = () =>
 export const workshopOffersQueryOptions = () =>
   queryOptions({
     queryFn: () => getWorkshopOffers(),
-    queryKey: ["workshop-offers"] as const,
+    queryKey: storeKeys.workshopOffers(),
   });
 
 export const myMembershipQueryOptions = () =>
   queryOptions({
     queryFn: () => getMyMembership(),
-    queryKey: ["my-membership"] as const,
+    queryKey: storeKeys.myMembership(),
   });
 
 export const adminAlterationsQueryOptions = () =>

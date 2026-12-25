@@ -24,7 +24,7 @@ import { consignmentSaleBlockForItem } from "@/lib/consignment-store";
 import { requireDb, runBatch } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { isNewlyLowStock, readLowStockThreshold } from "@/lib/inventory";
-import { apportionCents } from "@/lib/memberships";
+import { MIN_BUNDLE_WORKSHOPS, apportionCents } from "@/lib/memberships";
 import {
   captureLowStockNotifications,
   markOrderPaid,
@@ -753,7 +753,7 @@ export const getOrderById = createServerFn({ method: "GET" })
  */
 export const startBundleCheckout = createServerFn({ method: "POST" })
   .inputValidator(
-    z.object({ bundleId: z.string().min(1), checkoutKey: z.string().uuid() })
+    z.object({ bundleId: z.string().min(1), checkoutKey: z.uuid() })
   )
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
@@ -805,12 +805,28 @@ export const startBundleCheckout = createServerFn({ method: "POST" })
       .innerJoin(events, eq(workshopBundleItems.eventId, events.id))
       .where(eq(workshopBundleItems.bundleId, bundle.id))
       .orderBy(workshopBundleItems.sortOrder, events.startDate);
-    if (included.length < 2) {
+    if (included.length < MIN_BUNDLE_WORKSHOPS) {
       throw new Error("This bundle is no longer available");
     }
     const now = Date.now();
     if (included.some((e) => !e.isActive || e.startDate.getTime() <= now)) {
       throw new Error("A workshop in this bundle has already started");
+    }
+    // A shopper who backed out of Stripe and clicks again resumes the seats
+    // they already hold instead of being blocked by them.
+    const heldOrder = await db.query.orders.findFirst({
+      where: and(
+        eq(orders.userId, userId),
+        eq(orders.bundleId, bundle.id),
+        eq(orders.reservationStatus, "reserved"),
+        inArray(orders.paymentStatus, ["unpaid", "failed", "cancelled"])
+      ),
+    });
+    if (heldOrder) {
+      return resolveExistingOrderCheckout(db, heldOrder, {
+        checkoutKey: data.checkoutKey,
+        userId,
+      });
     }
     const existingSeats = await db
       .select({ eventId: eventRegistrations.eventId })

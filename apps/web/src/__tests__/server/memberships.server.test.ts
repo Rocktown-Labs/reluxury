@@ -32,6 +32,12 @@ import {
   subscriptionSnapshot,
 } from "@/lib/memberships";
 import { signStripeWebhookPayload, STRIPE_API_BASE } from "@/lib/stripe";
+import {
+  fromStudioInput,
+  studioDateInput,
+  studioTimeInput,
+  timeRange,
+} from "@/lib/workshop-display";
 
 const hoisted = vi.hoisted(() => ({
   env: {
@@ -346,6 +352,18 @@ describe("membership helpers", () => {
     expect(bundleSpots([])).toBe(0);
   });
 
+  it("reads and writes admin times in studio time across DST", () => {
+    const winter = fromStudioInput("2027-01-09", "10:00");
+    expect(winter.toISOString()).toBe("2027-01-09T16:00:00.000Z");
+    const summer = fromStudioInput("2027-07-10", "10:00");
+    expect(summer.toISOString()).toBe("2027-07-10T15:00:00.000Z");
+    expect(studioDateInput(winter)).toBe("2027-01-09");
+    expect(studioTimeInput(summer)).toBe("10:00");
+    expect(timeRange(winter, fromStudioInput("2027-01-10", "14:00"))).toBe(
+      "10:00 AM – Jan 10 2:00 PM"
+    );
+  });
+
   it("parses perks defensively", () => {
     expect(parsePerks('["fabric","priority","bogus"]')).toStrictEqual([
       "fabric",
@@ -407,6 +425,14 @@ describe("one-time workshop bundles", () => {
       { bundleId, checkoutKey: crypto.randomUUID() }
     );
     expect(result.checkoutUrl).toContain("checkout.stripe.com");
+
+    // Backing out of Stripe and clicking again resumes the held seats.
+    const again = await call<{ orderId: string }>(
+      startBundleCheckout,
+      sessionContext("buyer"),
+      { bundleId, checkoutKey: crypto.randomUUID() }
+    );
+    expect(again.orderId).toBe(result.orderId);
     const sessionCall = stripeCalls.find(
       (entry) => entry.path === "/checkout/sessions"
     );
@@ -556,9 +582,13 @@ describe("monthly credit memberships", () => {
     expect(grants).toStrictEqual([{ delta: 2 }]);
 
     const member = sessionContext("member");
-    await expect(
-      call(bookWorkshopWithCredit, member, { eventId: "w1" })
-    ).resolves.toMatchObject({ credits: 1 });
+    // A double click books one seat and spends one credit.
+    const doubleClick = await Promise.allSettled([
+      call(bookWorkshopWithCredit, member, { eventId: "w1" }),
+      call(bookWorkshopWithCredit, member, { eventId: "w1" }),
+    ]);
+    const outcomes = doubleClick.map((entry) => entry.status);
+    expect(outcomes.filter((status) => status === "fulfilled")).toHaveLength(1);
     await expect(
       call(bookWorkshopWithCredit, member, { eventId: "w1" })
     ).rejects.toThrow("already have a seat");

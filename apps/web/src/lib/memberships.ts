@@ -17,13 +17,17 @@ export const MEMBERSHIP_PERKS = [
 
 export type MembershipPerk = (typeof MEMBERSHIP_PERKS)[number]["key"];
 
+export const MEMBERSHIP_PERK_KEYS = [
+  "fabric",
+  "open_studio",
+  "priority",
+] as const satisfies readonly MembershipPerk[];
+
+export const MIN_BUNDLE_WORKSHOPS = 2;
+
 const PERK_KEYS = new Set<string>(MEMBERSHIP_PERKS.map((perk) => perk.key));
 
 export const ACTIVE_MEMBERSHIP_STATUSES = ["active", "trialing"] as const;
-
-export function isActiveMembershipStatus(status: string | null | undefined) {
-  return status === "active" || status === "trialing";
-}
 
 export function parsePerks(json: string | null | undefined): MembershipPerk[] {
   if (!json) {
@@ -41,10 +45,6 @@ export function parsePerks(json: string | null | undefined): MembershipPerk[] {
   } catch {
     return [];
   }
-}
-
-export function perkLabel(perk: MembershipPerk): string {
-  return MEMBERSHIP_PERKS.find((entry) => entry.key === perk)?.label ?? perk;
 }
 
 /**

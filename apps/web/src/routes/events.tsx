@@ -22,6 +22,7 @@ import {
   bookWithCredits,
   errorMessage,
   manageMembership,
+  refreshMembership,
   reserveBundle,
   reserveSeats,
   subscribeToPlan,
@@ -101,12 +102,22 @@ function Storefront() {
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    const status = new URLSearchParams(window.location.search).get(
-      "membership"
-    );
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get("membership");
+    if (!status) {
+      return;
+    }
+    // Drop the flag so a refresh does not replay the toast.
+    url.searchParams.delete("membership");
+    window.history.replaceState(window.history.state, "", url);
     if (status === "success") {
       toast.success("Welcome to the studio! Your credits will appear shortly.");
-    } else if (status === "canceled") {
+      // Credits land when Stripe's webhook arrives, usually within seconds.
+      refreshMembership();
+      const retry = window.setTimeout(refreshMembership, 5000);
+      return () => window.clearTimeout(retry);
+    }
+    if (status === "canceled") {
       toast.message("Membership checkout canceled");
     }
   }, []);
@@ -282,7 +293,7 @@ function Storefront() {
                     <div className="mt-auto pt-5">
                       <div className="flex items-center justify-between gap-3 border-t border-gold/10 pt-5">
                         <p className="font-display text-3xl text-foreground">
-                          {member
+                          {member && credits > 0
                             ? "1 credit"
                             : money(event.price, { cents: true })}
                         </p>
@@ -382,7 +393,7 @@ function Storefront() {
               <div className="grid gap-5 md:grid-cols-2">
                 {offers.plans.map((plan) => {
                   const dollars = plan.monthlyPriceCents / 100;
-                  const isCurrent = member?.planName === plan.name;
+                  const isCurrent = member?.planId === plan.id;
                   const perks = perksSummary(plan.perks);
                   return (
                     <article
