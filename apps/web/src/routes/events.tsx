@@ -5,6 +5,7 @@ import {
   Link,
   Outlet,
   createFileRoute,
+  useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
 import { Calendar, Check } from "lucide-react";
@@ -100,6 +101,7 @@ function Storefront() {
 
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const navigate = useNavigate();
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -107,20 +109,39 @@ function Storefront() {
     if (!status) {
       return;
     }
-    // Drop the flag so a refresh does not replay the toast.
-    url.searchParams.delete("membership");
-    window.history.replaceState(window.history.state, "", url);
+    // Drop the flag through the router so a refresh or later navigation
+    // does not replay the toast.
+    navigate({
+      hash: url.hash.slice(1) || undefined,
+      replace: true,
+      search: {},
+      to: "/events",
+    });
     if (status === "success") {
       toast.success("Welcome to the studio! Your credits will appear shortly.");
-      // Credits land when Stripe's webhook arrives, usually within seconds.
-      refreshMembership();
-      const retry = window.setTimeout(refreshMembership, 5000);
-      return () => window.clearTimeout(retry);
+      // Credits land when Stripe's webhook arrives, usually within seconds,
+      // so check a few times.
+      const refresh = async () => {
+        try {
+          await refreshMembership();
+        } catch {
+          // A failed refetch just waits for the next try.
+        }
+      };
+      refresh();
+      const timers = [3000, 8000, 15_000].map((ms) =>
+        window.setTimeout(refresh, ms)
+      );
+      return () => {
+        for (const timer of timers) {
+          window.clearTimeout(timer);
+        }
+      };
     }
     if (status === "canceled") {
       toast.message("Membership checkout canceled");
     }
-  }, []);
+  }, [navigate]);
 
   const toggle = (id: string) =>
     setSelected((current) =>

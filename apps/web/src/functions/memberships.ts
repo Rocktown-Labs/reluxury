@@ -106,7 +106,7 @@ async function loadBundles(db: AppDb, options: { includeInactive: boolean }) {
     const included = items.filter((item) => item.bundleId === bundle.id);
     const bookable =
       bundle.isActive &&
-      included.length >= 2 &&
+      included.length >= MIN_BUNDLE_WORKSHOPS &&
       included.every((item) => item.isActive && item.startDate.getTime() > now);
     return {
       bookable,
@@ -282,11 +282,13 @@ async function syncPlanWithStripe(db: AppDb, plan: PlanRow): Promise<PlanRow> {
     productId: plan.stripeProductId,
   });
   let priceId = plan.stripePriceId;
+  let oldPriceExists = Boolean(priceId);
   if (priceId) {
     // Only a missing Price means we need a new one; other failures surface
     // as a sync error instead of churning Prices.
     const current = await retrieveStripePrice(priceId).catch((error) => {
       if (error instanceof StripeRequestError && error.status === 404) {
+        oldPriceExists = false;
         return null;
       }
       throw error;
@@ -317,7 +319,12 @@ async function syncPlanWithStripe(db: AppDb, plan: PlanRow): Promise<PlanRow> {
   // Existing subscribers stay on their old Price until they change plans;
   // deactivating it only stops new checkouts. Done after the new id is saved
   // so the plan never points at an inactive Price.
-  if (plan.stripePriceId && plan.stripePriceId !== priceId) {
+  if (
+    updated &&
+    oldPriceExists &&
+    plan.stripePriceId &&
+    plan.stripePriceId !== priceId
+  ) {
     await deactivateStripePrice(plan.stripePriceId).catch((error) => {
       console.error("Could not deactivate old membership price", error);
     });
@@ -430,7 +437,9 @@ export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
     const db = requireDb(createDb());
     const eventIds = [...new Set<string>(data.eventIds)];
     if (eventIds.length < MIN_BUNDLE_WORKSHOPS) {
-      throw new Error("Pick at least two workshops to bundle");
+      throw new Error(
+        `Pick at least ${MIN_BUNDLE_WORKSHOPS} workshops to bundle`
+      );
     }
     const found = await db
       .select({ id: events.id })
@@ -559,7 +568,10 @@ export const adminSaveMembershipPlan = createServerFn({ method: "POST" })
     const values = {
       creditsPerMonth: data.creditsPerMonth,
       featured: data.featured,
-      isActive: data.isActive ?? true,
+      // Editing a hidden plan keeps it hidden unless isActive is sent.
+      ...(data.isActive === undefined && data.id
+        ? {}
+        : { isActive: data.isActive ?? true }),
       monthlyPriceCents: Math.round(data.monthlyPrice * 100),
       name: data.name,
       perksJson: JSON.stringify([...new Set(data.perks)]),

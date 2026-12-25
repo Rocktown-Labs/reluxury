@@ -72,14 +72,17 @@ export function studioTimeInput(value: DateInput) {
  * meant.
  */
 export function fromStudioInput(date: string, time: string): Date {
-  const [year, month, day] = date.split("-").map(Number);
-  const [hour, minute] = time.split(":").map(Number);
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const timeMatch = /^(\d{2}):(\d{2})/.exec(time);
+  if (!dateMatch || !timeMatch) {
+    return new Date(Number.NaN);
+  }
   const target = Date.UTC(
-    year ?? 0,
-    (month ?? 1) - 1,
-    day ?? 1,
-    hour ?? 0,
-    minute ?? 0
+    Number(dateMatch[1]),
+    Number(dateMatch[2]) - 1,
+    Number(dateMatch[3]),
+    Number(timeMatch[1]),
+    Number(timeMatch[2])
   );
   const offsetAt = (instant: number) => {
     const wall = wallClock(new Date(instant));
@@ -239,3 +242,6 @@ export function perksSummary(perks: readonly string[]) {
     ? `${capitalized.replace(", ", " & ")} included`
     : capitalized;
 }
+
+/** Fewest workshops a bundle may hold; shared by the admin form and server. */
+export const MIN_BUNDLE_WORKSHOPS = 2;

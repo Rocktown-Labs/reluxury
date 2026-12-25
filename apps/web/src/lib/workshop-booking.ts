@@ -86,18 +86,20 @@ export async function refreshMembership() {
  */
 export async function bookWithCredits(eventIds: string[]) {
   let booked = 0;
+  let failed = false;
   let failure: unknown = null;
   for (const eventId of eventIds) {
     try {
       await bookWorkshopWithCredit({ data: { eventId } });
       booked += 1;
     } catch (error) {
+      failed = true;
       failure = error;
       break;
     }
   }
   await refreshMembership();
-  if (failure) {
+  if (failed) {
     const reason = errorMessage(failure, "Could not book with credits");
     throw new Error(
       booked > 0

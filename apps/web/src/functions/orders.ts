@@ -815,6 +815,7 @@ export const startBundleCheckout = createServerFn({ method: "POST" })
     // A shopper who backed out of Stripe and clicks again resumes the seats
     // they already hold instead of being blocked by them.
     const heldOrder = await db.query.orders.findFirst({
+      orderBy: [desc(orders.createdAt)],
       where: and(
         eq(orders.userId, userId),
         eq(orders.bundleId, bundle.id),
@@ -823,9 +824,24 @@ export const startBundleCheckout = createServerFn({ method: "POST" })
       ),
     });
     if (heldOrder) {
-      return resolveExistingOrderCheckout(db, heldOrder, {
-        checkoutKey: data.checkoutKey,
-        userId,
+      const heldSeats = await db
+        .select({ eventId: eventRegistrations.eventId })
+        .from(eventRegistrations)
+        .where(eq(eventRegistrations.orderId, heldOrder.id));
+      const heldIds = new Set<string>(heldSeats.map((seat) => seat.eventId));
+      const sameWorkshops =
+        heldIds.size === included.length &&
+        included.every((workshop) => heldIds.has(workshop.id));
+      if (sameWorkshops) {
+        return resolveExistingOrderCheckout(db, heldOrder, {
+          checkoutKey: data.checkoutKey,
+          userId,
+        });
+      }
+      // The bundle changed since the hold: free those seats and start over.
+      await releaseOrderReservation(db, heldOrder.id, {
+        failureReason: "Bundle changed before checkout",
+        paymentStatus: "cancelled",
       });
     }
     const existingSeats = await db

@@ -23,7 +23,7 @@ export const MEMBERSHIP_PERK_KEYS = [
   "priority",
 ] as const satisfies readonly MembershipPerk[];
 
-export const MIN_BUNDLE_WORKSHOPS = 2;
+export { MIN_BUNDLE_WORKSHOPS } from "@/lib/workshop-display";
 
 const PERK_KEYS = new Set<string>(MEMBERSHIP_PERKS.map((perk) => perk.key));
 

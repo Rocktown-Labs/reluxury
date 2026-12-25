@@ -47,6 +47,7 @@ import {
   money,
   perksSummary,
   shortDate,
+  MIN_BUNDLE_WORKSHOPS,
   fromStudioInput,
   studioDateInput,
   studioTimeInput,
@@ -192,6 +193,13 @@ function WorkshopDialog({
     // Inputs are studio (Central) time, matching how the table shows them.
     const startDate = fromStudioInput(form.date, form.start);
     const endDate = form.end ? fromStudioInput(form.date, form.end) : null;
+    if (
+      Number.isNaN(startDate.getTime()) ||
+      (endDate && Number.isNaN(endDate.getTime()))
+    ) {
+      toast.error("Enter a valid date and time");
+      return;
+    }
     if (endDate && endDate <= startDate) {
       toast.error("End time must be after the start time");
       return;
@@ -378,8 +386,8 @@ function BundleDialog({
     });
 
   const save = async () => {
-    if (form.eventIds.length < 2) {
-      toast.error("Pick at least two workshops");
+    if (form.eventIds.length < MIN_BUNDLE_WORKSHOPS) {
+      toast.error(`Pick at least ${MIN_BUNDLE_WORKSHOPS} workshops`);
       return;
     }
     if (!form.title.trim()) {
@@ -798,7 +806,7 @@ export default function WorkshopsAdmin({ events }: { events: AdminEvent[] }) {
             subtitle="Create workshops first, then check two or more to bundle them."
             title="Workshops"
           >
-            {selected.length >= 2 && (
+            {selected.length >= MIN_BUNDLE_WORKSHOPS && (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gold/40 bg-gold/[0.06] px-4 py-3">
                 <p className="text-sm text-foreground">
                   <span className="font-semibold text-gold">
