@@ -496,9 +496,11 @@ function Storefront() {
       {selected.length > 0 && (
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-gold/25 bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
           <div className="container mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 lg:px-8">
-            <p className="min-w-0 truncate text-sm text-foreground">
-              {selected.length} selected
-              {" · "}
+            <p className="flex min-w-0 flex-col text-sm leading-tight text-foreground sm:flex-row sm:gap-1.5">
+              <span>{selected.length} selected</span>
+              <span aria-hidden className="hidden sm:inline">
+                ·
+              </span>
               <span className="text-gold">
                 {useCredits
                   ? `${selected.length} of ${credits} credits`
