@@ -386,3 +386,138 @@ export async function signStripeWebhookPayload(input: {
   );
   return `t=${timestamp},v1=${signature}`;
 }
+
+// ── Subscriptions (monthly credit memberships) ────────────────────────────
+
+export interface StripeProduct {
+  default_price?: string | null;
+  id: string;
+}
+
+export interface StripePrice {
+  id: string;
+  product: string;
+  recurring?: { interval: string } | null;
+  unit_amount: number | null;
+}
+
+export interface StripeBillingPortalSession {
+  id: string;
+  url: string;
+}
+
+export async function upsertStripeMembershipProduct(input: {
+  name: string;
+  planId: string;
+  productId: string | null;
+}): Promise<StripeProduct> {
+  const form = toStripeForm({
+    "metadata[kind]": "membership",
+    "metadata[planId]": input.planId,
+    name: `ReLuxury Studio Membership: ${input.name}`,
+  });
+  if (input.productId) {
+    return stripeRequest<StripeProduct>(
+      `/products/${encodeURIComponent(input.productId)}`,
+      { body: form }
+    );
+  }
+  return stripeRequest<StripeProduct>("/products", {
+    body: form,
+    idempotencyKey: `membership-product:${input.planId}`,
+  });
+}
+
+/**
+ * Stripe Prices are immutable, so a changed monthly amount creates a new
+ * recurring Price and makes it the product default. The idempotency key ties
+ * the request to the plan + amount so a retry never makes a duplicate Price.
+ */
+export async function createStripeMonthlyPrice(input: {
+  amountCents: number;
+  planId: string;
+  previousPriceId: string | null;
+  productId: string;
+}): Promise<StripePrice> {
+  const form = toStripeForm({
+    currency: "usd",
+    "metadata[kind]": "membership",
+    "metadata[planId]": input.planId,
+    product: input.productId,
+    "recurring[interval]": "month",
+    "recurring[interval_count]": 1,
+    unit_amount: input.amountCents,
+  });
+  const price = await stripeRequest<StripePrice>("/prices", {
+    body: form,
+    // Including the replaced price keeps a later switch back to an old amount
+    // from replaying a stale, deactivated Price.
+    idempotencyKey: `membership-price:${input.planId}:${input.amountCents}:${input.previousPriceId ?? "none"}`,
+  });
+  await stripeRequest<StripeProduct>(
+    `/products/${encodeURIComponent(input.productId)}`,
+    { body: toStripeForm({ default_price: price.id }) }
+  );
+  return price;
+}
+
+export async function retrieveStripePrice(
+  priceId: string
+): Promise<StripePrice> {
+  return stripeRequest<StripePrice>(`/prices/${encodeURIComponent(priceId)}`);
+}
+
+export async function deactivateStripePrice(priceId: string): Promise<void> {
+  await stripeRequest<StripePrice>(`/prices/${encodeURIComponent(priceId)}`, {
+    body: toStripeForm({ active: false }),
+  });
+}
+
+export async function archiveStripeProduct(productId: string): Promise<void> {
+  await stripeRequest<StripeProduct>(
+    `/products/${encodeURIComponent(productId)}`,
+    { body: toStripeForm({ active: false }) }
+  );
+}
+
+export async function createStripeSubscriptionCheckoutSession(input: {
+  appUrl: string;
+  customerId: string;
+  idempotencyKey: string;
+  planId: string;
+  priceId: string;
+  userId: string;
+}): Promise<StripeCheckoutSession> {
+  const baseUrl = input.appUrl.replace(/\/+$/, "");
+  const form = toStripeForm({
+    cancel_url: `${baseUrl}/events?membership=canceled#memberships`,
+    client_reference_id: `membership:${input.userId}`,
+    customer: input.customerId,
+    "line_items[0][price]": input.priceId,
+    "line_items[0][quantity]": 1,
+    "metadata[kind]": "membership",
+    "metadata[planId]": input.planId,
+    "metadata[userId]": input.userId,
+    mode: "subscription",
+    "subscription_data[metadata][kind]": "membership",
+    "subscription_data[metadata][planId]": input.planId,
+    "subscription_data[metadata][userId]": input.userId,
+    success_url: `${baseUrl}/events?membership=success#memberships`,
+  });
+  return stripeRequest<StripeCheckoutSession>("/checkout/sessions", {
+    body: form,
+    idempotencyKey: input.idempotencyKey,
+  });
+}
+
+export async function createStripeBillingPortalSession(input: {
+  customerId: string;
+  returnUrl: string;
+}): Promise<StripeBillingPortalSession> {
+  return stripeRequest<StripeBillingPortalSession>("/billing_portal/sessions", {
+    body: toStripeForm({
+      customer: input.customerId,
+      return_url: input.returnUrl,
+    }),
+  });
+}

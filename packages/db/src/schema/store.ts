@@ -117,6 +117,9 @@ export const orders = sqliteTable(
   "orders",
   {
     adminNotes: text("admin_notes"),
+    // Set when the order is a one-time workshop bundle purchase. Plain text
+    // (no FK) so deleting a bundle never touches historical orders.
+    bundleId: text("bundle_id"),
     carrier: text("carrier"),
     claimedBy: text("claimed_by").references(() => user.id, {
       onDelete: "set null",
@@ -564,6 +567,136 @@ export const notificationOutbox = sqliteTable(
     uniqueIndex("notification_outbox_order_dedupe_idx").on(
       table.orderId,
       table.dedupeKey
+    ),
+  ]
+);
+
+// ── Workshop bundles & monthly credit memberships ─────────────────────────
+
+export const workshopBundles = sqliteTable("workshop_bundles", {
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+    .notNull(),
+  id: text("id").primaryKey(),
+  isActive: integer("is_active", { mode: "boolean" }).default(true).notNull(),
+  price: real("price").notNull(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+});
+
+export const workshopBundlesRelations = relations(
+  workshopBundles,
+  ({ many }) => ({
+    items: many(workshopBundleItems),
+  })
+);
+
+export const workshopBundleItems = sqliteTable(
+  "workshop_bundle_items",
+  {
+    bundleId: text("bundle_id")
+      .notNull()
+      .references(() => workshopBundles.id, { onDelete: "cascade" }),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    sortOrder: integer("sort_order").default(0).notNull(),
+  },
+  (table) => [
+    uniqueIndex("workshop_bundle_items_pk").on(table.bundleId, table.eventId),
+    index("workshop_bundle_items_event_idx").on(table.eventId),
+  ]
+);
+
+export const workshopBundleItemsRelations = relations(
+  workshopBundleItems,
+  ({ one }) => ({
+    bundle: one(workshopBundles, {
+      fields: [workshopBundleItems.bundleId],
+      references: [workshopBundles.id],
+    }),
+    event: one(events, {
+      fields: [workshopBundleItems.eventId],
+      references: [events.id],
+    }),
+  })
+);
+
+export const membershipPlans = sqliteTable("membership_plans", {
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+    .notNull(),
+  creditsPerMonth: integer("credits_per_month").notNull(),
+  featured: integer("featured", { mode: "boolean" }).default(false).notNull(),
+  id: text("id").primaryKey(),
+  isActive: integer("is_active", { mode: "boolean" }).default(true).notNull(),
+  monthlyPriceCents: integer("monthly_price_cents").notNull(),
+  name: text("name").notNull(),
+  // JSON array of perk keys: "fabric", "open_studio", "priority".
+  perksJson: text("perks_json").default("[]").notNull(),
+  slug: text("slug").notNull().unique(),
+  stripePriceId: text("stripe_price_id"),
+  stripeProductId: text("stripe_product_id"),
+});
+
+export const memberSubscriptions = sqliteTable(
+  "member_subscriptions",
+  {
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    currentPeriodEnd: integer("current_period_end", { mode: "timestamp_ms" }),
+    currentPeriodStart: integer("current_period_start", {
+      mode: "timestamp_ms",
+    }),
+    id: text("id").primaryKey(),
+    planId: text("plan_id").references(() => membershipPlans.id, {
+      onDelete: "set null",
+    }),
+    status: text("status").default("incomplete").notNull(),
+    stripeSubscriptionId: text("stripe_subscription_id").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("member_subscriptions_user_idx").on(table.userId)]
+);
+
+export const memberSubscriptionsRelations = relations(
+  memberSubscriptions,
+  ({ one }) => ({
+    plan: one(membershipPlans, {
+      fields: [memberSubscriptions.planId],
+      references: [membershipPlans.id],
+    }),
+  })
+);
+
+export const membershipCreditLedger = sqliteTable(
+  "membership_credit_ledger",
+  {
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
+      .notNull(),
+    delta: integer("delta").notNull(),
+    eventRegistrationId: text("event_registration_id").references(
+      () => eventRegistrations.id,
+      { onDelete: "set null" }
+    ),
+    id: text("id").primaryKey(),
+    stripeInvoiceId: text("stripe_invoice_id"),
+    subscriptionId: text("subscription_id").references(
+      () => memberSubscriptions.id,
+      { onDelete: "set null" }
+    ),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    index("membership_credit_ledger_user_idx").on(table.userId),
+    uniqueIndex("membership_credit_ledger_invoice_idx").on(
+      table.stripeInvoiceId
     ),
   ]
 );

@@ -1,234 +1,322 @@
 import { Button } from "@reluxury/ui/components/button";
+import { cn } from "@reluxury/ui/lib/utils";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Calendar, MapPin, Users, ArrowLeft } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { addToCart } from "@/functions/cart";
+import { getWorkshopOffers } from "@/functions/memberships";
 import { getEventBySlug } from "@/functions/store";
 import { authClient } from "@/lib/auth-client";
-import { addToGuestCart } from "@/lib/guest-cart";
-import { queryClient } from "@/lib/query-client";
+import { myMembershipQueryOptions } from "@/lib/queries";
+import {
+  bookWithCredits,
+  errorMessage,
+  reserveBundle,
+  reserveSeats,
+  useBookingNavigation,
+} from "@/lib/workshop-booking";
+import {
+  datesLabel,
+  displayLocation,
+  money,
+  parseWorkshopDescription,
+  shortDate,
+  whenLabel,
+} from "@/lib/workshop-display";
 import { isUpcomingWorkshop } from "@/lib/workshops";
 
 export const Route = createFileRoute("/events/$slug")({
   component: EventDetailComponent,
   loader: async ({ params }) => {
-    const event = await getEventBySlug({ data: params.slug });
-    return { event };
+    const [event, offers] = await Promise.all([
+      getEventBySlug({ data: params.slug }),
+      getWorkshopOffers(),
+    ]);
+    const bundle = event
+      ? (offers.bundles.find((candidate) =>
+          candidate.items.some((item) => item.eventId === event.id)
+        ) ?? null)
+      : null;
+    return { bundle, event };
   },
 });
 
+type Choice = "bundle" | "credit" | "single";
+
+function OptionRow({
+  checked,
+  detail,
+  disabled,
+  label,
+  onSelect,
+  price,
+}: {
+  checked: boolean;
+  detail: string;
+  disabled?: boolean;
+  label: string;
+  onSelect: () => void;
+  price: string;
+}) {
+  return (
+    // oxlint-disable-next-line jsx-a11y/label-has-associated-control -- the label wraps its radio and visible text
+    <label
+      className={cn(
+        "flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors",
+        checked ? "border-gold/60 bg-gold/[0.06]" : "border-border",
+        disabled && "cursor-not-allowed opacity-50"
+      )}
+    >
+      <input
+        checked={checked}
+        className="mt-1 h-4 w-4 accent-[var(--gold)]"
+        disabled={disabled}
+        name="registration-option"
+        onChange={onSelect}
+        type="radio"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className="font-medium text-foreground">{label}</span>
+          <span className="shrink-0 font-semibold text-gold">{price}</span>
+        </span>
+        <span className="mt-1 block text-sm text-muted-foreground">
+          {detail}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+// oxlint-disable-next-line eslint/complexity -- guest and member registration states share one card
 function EventDetailComponent() {
-  const { event } = Route.useLoaderData();
+  const { bundle, event } = Route.useLoaderData();
   const { data: session } = authClient.useSession();
-  const [isAdding, setIsAdding] = useState(false);
+  const signedIn = Boolean(session);
+  const { data: membership } = useQuery({
+    ...myMembershipQueryOptions(),
+    enabled: signedIn,
+  });
+  const go = useBookingNavigation();
+  const [picked, setPicked] = useState<Choice | null>(null);
+  const [busy, setBusy] = useState(false);
 
   if (!event) {
     return (
-      <div className="container mx-auto max-w-7xl px-4 py-20 text-center">
-        <h1 className="font-display text-2xl text-foreground mb-4">
+      <div className="container mx-auto max-w-6xl px-4 py-20 text-center">
+        <h1 className="mb-4 font-display text-2xl text-foreground">
           Workshop Not Found
         </h1>
-        <Link to="/events">
-          <Button variant="outline" className="border-gold/20 text-gold">
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Workshops
-          </Button>
+        <Link
+          className="inline-flex items-center gap-2 text-gold hover:underline"
+          to="/events"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Workshops
         </Link>
       </div>
     );
   }
 
-  const startDate = event.startDate ? new Date(event.startDate) : null;
-  const endDate = event.endDate ? new Date(event.endDate) : null;
+  const member = membership?.signedIn && membership.active ? membership : null;
+  const credits = member?.credits ?? 0;
+  const alreadyBooked =
+    membership?.signedIn === true &&
+    membership.registeredEventIds.includes(event.id);
   const isUpcoming = isUpcomingWorkshop(event.startDate);
+  const isFull = event.remaining === 0;
+  const { learn, paragraphs } = parseWorkshopDescription(event.description);
 
-  let registerButtonText = "Add to Cart to Register";
-  if (isAdding) {
-    registerButtonText = "Adding...";
-  }
+  const defaultChoice: Choice = member && credits > 0 ? "credit" : "single";
+  const choice = picked ?? defaultChoice;
 
-  const handleAddToCart = async () => {
-    setIsAdding(true);
+  const meta = [
+    event.instructor || "Tim Camper",
+    displayLocation(event.location),
+    event.remaining === null
+      ? null
+      : `${event.remaining} ${event.remaining === 1 ? "spot" : "spots"} left`,
+  ].filter(Boolean);
+
+  const onReserve = async () => {
+    setBusy(true);
     try {
-      if (session) {
-        await addToCart({
-          data: {
-            productId: event.id,
-            quantity: 1,
-            size: null,
-          },
-        });
-        await queryClient.invalidateQueries({ queryKey: ["cart"] });
-        await queryClient.invalidateQueries({ queryKey: ["cart-count"] });
-      } else {
-        addToGuestCart({
-          productId: event.id,
-          quantity: 1,
-          size: null,
-        });
+      const redirect = `/events/${event.slug}`;
+      if (choice === "credit") {
+        await bookWithCredits([event.id]);
+        toast.success("You're booked! 1 credit used.");
+        return;
       }
-      toast.success("Added workshop to registration cart!");
-    } catch {
-      toast.error("Failed to add workshop to cart");
+      if (choice === "bundle" && bundle) {
+        await go(await reserveBundle(bundle.id, signedIn), redirect);
+        return;
+      }
+      await go(await reserveSeats([event.id], signedIn), redirect);
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not reserve your seat"));
     } finally {
-      setIsAdding(false);
+      setBusy(false);
     }
   };
 
-  const displayLocation = event.location
-    ? event.location
-        .replaceAll(/,\s*Maumelle/gi, "")
-        .replaceAll(/Maumelle/gi, "")
-        .trim()
-    : "";
+  let cta = `Reserve Seat · ${money(event.price, { cents: true })}`;
+  if (choice === "credit") {
+    cta = credits > 0 ? "Book with 1 Credit" : "No credits left";
+  } else if (choice === "bundle" && bundle) {
+    cta = `Reserve Bundle · ${money(bundle.price)}`;
+  }
+  let blocked = "";
+  if (!isUpcoming) {
+    blocked = "Workshop Has Passed";
+  } else if (alreadyBooked) {
+    blocked = "You're Booked";
+  } else if (isFull) {
+    blocked = "Sold Out";
+  }
 
   return (
-    <div className="container mx-auto max-w-7xl px-4 lg:px-8 py-8">
+    <div className="container mx-auto max-w-6xl px-4 py-8 lg:px-8 lg:py-12">
       <Link
+        className="mb-8 inline-flex items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-gold"
         to="/events"
-        className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-gold transition-colors mb-8"
       >
         <ArrowLeft className="h-4 w-4" />
-        Back to Workshops
+        Workshops
       </Link>
 
-      <div className="space-y-8">
-        {/* Header */}
-        <div className="space-y-4">
-          {isUpcoming && (
-            <span className="inline-flex items-center rounded bg-gold/10 px-3 py-1 text-xs font-medium uppercase tracking-wider text-gold">
-              Upcoming Workshop
-            </span>
-          )}
-          <h1 className="font-display text-4xl font-light text-foreground">
+      <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-16">
+        <div className="min-w-0">
+          <h1 className="font-display text-4xl font-light leading-tight text-foreground lg:text-6xl">
             {event.title}
           </h1>
-          <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
-            {startDate && (
-              <div className="flex items-center gap-1.5">
-                <Calendar className="h-4 w-4 text-gold" />
-                <span>
-                  {startDate.toLocaleDateString("en-US", {
-                    day: "numeric",
-                    month: "long",
-                    weekday: "long",
-                    year: "numeric",
-                  })}
-                  {endDate &&
-                    ` - ${endDate.toLocaleDateString("en-US", {
-                      day: "numeric",
-                      month: "long",
-                      weekday: "long",
-                    })}`}
-                </span>
-              </div>
-            )}
-            {displayLocation && (
-              <div className="flex items-center gap-1.5">
-                <MapPin className="h-4 w-4 text-gold" />
-                <span>{displayLocation}</span>
-              </div>
-            )}
-            {Boolean(event.remaining) && (
-              <div className="flex items-center gap-1.5">
-                <Users className="h-4 w-4 text-gold" />
-                <span>{event.remaining} spots available</span>
-              </div>
-            )}
-          </div>
-        </div>
+          <p className="mt-5 text-gold">
+            {whenLabel(event.startDate, event.endDate, true)}
+          </p>
+          <p className="mt-1 text-muted-foreground">{meta.join(" · ")}</p>
 
-        {/* Image */}
-        {event.imageUrl && (
-          <div className="aspect-video rounded-xl overflow-hidden border border-gold/10">
-            <img
-              src={event.imageUrl}
-              alt={event.title}
-              className="h-full w-full object-cover"
-            />
-          </div>
-        )}
+          <div className="my-8 border-t border-dashed border-gold/20" />
 
-        {/* Content */}
-        <div className="grid md:grid-cols-3 gap-8">
-          <div className="md:col-span-2 space-y-6">
-            <div>
-              <h2 className="font-display text-xl text-foreground mb-3">
-                About This Workshop
-              </h2>
-              <p className="text-muted-foreground leading-relaxed whitespace-pre-line">
-                {event.description}
-              </p>
-            </div>
-
-            {event.instructor && (
-              <div>
-                <h2 className="font-display text-xl text-foreground mb-3">
-                  Instructor
-                </h2>
-                <p className="text-muted-foreground">{event.instructor}</p>
-              </div>
-            )}
-          </div>
-
-          {/* Sidebar */}
-          <div className="space-y-6">
-            <div className="p-6 rounded-xl border border-gold/10 bg-card space-y-4">
-              <div className="flex justify-between items-center">
-                <span className="text-muted-foreground">Price</span>
-                <span className="font-semibold text-gold text-xl">
-                  {event.price > 0 ? `$${event.price.toFixed(2)}` : "Free"}
-                </span>
-              </div>
-
-              {isUpcoming ? (
-                <Button
-                  className="w-full bg-gold text-primary-foreground hover:bg-gold-dark"
-                  disabled={isAdding || event.remaining === 0}
-                  onClick={handleAddToCart}
+          {paragraphs.length > 0 && (
+            <section className="space-y-4">
+              <h2 className="font-display text-3xl text-foreground">About</h2>
+              {paragraphs.map((paragraph) => (
+                <p
+                  className="leading-relaxed text-muted-foreground"
+                  key={paragraph}
                 >
-                  {event.remaining === 0 ? "Sold out" : registerButtonText}
-                </Button>
-              ) : (
-                <Button disabled className="w-full" variant="outline">
-                  Workshop Has Passed
-                </Button>
-              )}
+                  {paragraph}
+                </p>
+              ))}
+            </section>
+          )}
 
-              <p className="text-xs text-muted-foreground text-center">
-                Registration is required to attend.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-xl border border-gold/10 bg-card space-y-3">
-              <h3 className="font-medium text-foreground">Workshop Details</h3>
-              {startDate && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Date</span>
-                  <span className="text-foreground">
-                    {startDate.toLocaleDateString()}
-                  </span>
-                </div>
-              )}
-              {displayLocation && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Location</span>
-                  <span className="text-foreground">{displayLocation}</span>
-                </div>
-              )}
-              {event.capacity && (
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Capacity</span>
-                  <span className="text-foreground">
-                    {event.capacity} people
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
+          {learn.length > 0 && (
+            <section className="mt-10 space-y-4">
+              <h2 className="font-display text-3xl text-foreground">
+                What You&apos;ll Learn
+              </h2>
+              <ul className="grid gap-3 sm:grid-cols-2">
+                {learn.map((item) => (
+                  <li className="flex items-start gap-2" key={item}>
+                    <Check className="mt-1 h-4 w-4 shrink-0 text-gold" />
+                    <span className="text-foreground">{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
+
+        <aside className="lg:sticky lg:top-24 lg:self-start">
+          <div className="rounded-2xl border border-gold/30 bg-card p-6 lg:p-8">
+            <p className="text-xs font-medium uppercase tracking-[0.2em] text-gold">
+              Registration
+            </p>
+            <h2 className="mt-1 font-display text-3xl text-foreground">
+              Reserve Your Seat
+            </h2>
+
+            <fieldset className="mt-6 space-y-3" disabled={Boolean(blocked)}>
+              <legend className="sr-only">Registration option</legend>
+              {member ? (
+                <>
+                  <OptionRow
+                    checked={choice === "credit"}
+                    detail={
+                      credits === 1
+                        ? "1 credit available this month"
+                        : `${credits} credits available this month`
+                    }
+                    disabled={credits === 0}
+                    label="Use 1 Credit"
+                    onSelect={() => setPicked("credit")}
+                    price="$0"
+                  />
+                  <OptionRow
+                    checked={choice === "single"}
+                    detail="Save your credit for another date"
+                    label="Drop-In Seat"
+                    onSelect={() => setPicked("single")}
+                    price={money(event.price, { cents: true })}
+                  />
+                </>
+              ) : (
+                <>
+                  <OptionRow
+                    checked={choice === "single"}
+                    detail={`${shortDate(event.startDate)} · 1 seat`}
+                    label="This Workshop"
+                    onSelect={() => setPicked("single")}
+                    price={money(event.price, { cents: true })}
+                  />
+                  {bundle && (
+                    <OptionRow
+                      checked={choice === "bundle"}
+                      detail={`${datesLabel(
+                        bundle.items.map((item) => item.startDate)
+                      )} · One-time, no subscription`}
+                      disabled={bundle.spots === 0}
+                      label={bundle.title}
+                      onSelect={() => setPicked("bundle")}
+                      price={money(bundle.price)}
+                    />
+                  )}
+                </>
+              )}
+            </fieldset>
+
+            <Button
+              className="mt-6 h-12 w-full bg-gold text-sm text-primary-foreground hover:bg-gold-dark"
+              disabled={
+                busy ||
+                Boolean(blocked) ||
+                (choice === "credit" && credits === 0)
+              }
+              onClick={onReserve}
+              type="button"
+            >
+              {blocked || cta}
+            </Button>
+
+            {!member && (
+              <div className="mt-6 border-t border-gold/10 pt-5 text-sm">
+                <p className="text-muted-foreground">
+                  Want monthly credits + fabric included?
+                </p>
+                <Link
+                  className="mt-1 inline-flex items-center gap-1 text-gold hover:underline"
+                  hash="memberships"
+                  to="/events"
+                >
+                  View Monthly Memberships
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );
