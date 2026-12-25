@@ -24,6 +24,12 @@ import {
 } from "@/functions/consignment";
 import { adminGetIntakes, getMyIntakes } from "@/functions/intake";
 import {
+  adminGetMembershipPlans,
+  adminGetWorkshopBundles,
+  getMyMembership,
+  getWorkshopOffers,
+} from "@/functions/memberships";
+import {
   adminGetAuditLog,
   adminGetMyStaffContext,
   adminGetShifts,
@@ -68,6 +74,7 @@ export const adminKeys = {
   all: ["admin"] as const,
   alteration: (id: string) => [...adminKeys.all, "alteration", id] as const,
   alterations: () => [...adminKeys.all, "alterations"] as const,
+  bundles: () => [...adminKeys.all, "bundles"] as const,
   consignmentItem: (id: string) =>
     [...adminKeys.all, "consignment", "item", id] as const,
   consignmentOverview: () => [...adminKeys.all, "consignment"] as const,
@@ -77,6 +84,7 @@ export const adminKeys = {
   event: (id: string) => [...adminKeys.all, "event", id] as const,
   events: () => [...adminKeys.all, "events"] as const,
   intakes: () => [...adminKeys.all, "intakes"] as const,
+  membershipPlans: () => [...adminKeys.all, "membershipPlans"] as const,
   order: (orderId: string) => [...adminKeys.all, "order", orderId] as const,
   orders: () => [...adminKeys.all, "orders"] as const,
   products: () => [...adminKeys.all, "products"] as const,
@@ -197,6 +205,30 @@ export const adminEventsQueryOptions = () =>
   queryOptions({
     queryFn: () => adminGetEvents(),
     queryKey: adminKeys.events(),
+  });
+
+export const adminBundlesQueryOptions = () =>
+  queryOptions({
+    queryFn: () => adminGetWorkshopBundles(),
+    queryKey: adminKeys.bundles(),
+  });
+
+export const adminMembershipPlansQueryOptions = () =>
+  queryOptions({
+    queryFn: () => adminGetMembershipPlans(),
+    queryKey: adminKeys.membershipPlans(),
+  });
+
+export const workshopOffersQueryOptions = () =>
+  queryOptions({
+    queryFn: () => getWorkshopOffers(),
+    queryKey: ["workshop-offers"] as const,
+  });
+
+export const myMembershipQueryOptions = () =>
+  queryOptions({
+    queryFn: () => getMyMembership(),
+    queryKey: ["my-membership"] as const,
   });
 
 export const adminAlterationsQueryOptions = () =>

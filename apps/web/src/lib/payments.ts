@@ -22,6 +22,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { auditAction } from "@/lib/audit";
 import { runBatch } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
+import { processMembershipEvent } from "@/lib/memberships";
 import {
   listStripeRefunds,
   retrieveStripeRefund,
@@ -386,7 +387,9 @@ async function buildReservationRestoreStatements(
       )
   );
 
-  if (order.userId && items.length > 0) {
+  // Bundle seats are sold as a set; dropping them into the cart one by one
+  // would reprice them individually, so a lapsed bundle just releases.
+  if (order.userId && !order.bundleId && items.length > 0) {
     const nowMs = Date.now();
     for (const item of items) {
       statements.push(
@@ -485,7 +488,7 @@ export async function releaseOrderReservation(
       )
   );
 
-  if (order.userId && items.length > 0) {
+  if (order.userId && !order.bundleId && items.length > 0) {
     const existingCart = await db.query.cartItems.findMany({
       where: eq(cartItems.userId, order.userId),
     });
@@ -1438,6 +1441,9 @@ export async function processStripeEvent(
   db: AppDb,
   event: StripeWebhookEvent
 ): Promise<void> {
+  if (await processMembershipEvent(db, event)) {
+    return;
+  }
   const { object } = event.data;
   switch (event.type) {
     case "checkout.session.completed":

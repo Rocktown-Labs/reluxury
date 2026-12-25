@@ -12,15 +12,19 @@ import {
   products,
   eventRegistrations,
   consignmentItems,
+  events,
+  workshopBundleItems,
+  workshopBundles,
 } from "@reluxury/db/schema";
 import { createServerFn } from "@tanstack/react-start";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { consignmentSaleBlockForItem } from "@/lib/consignment-store";
-import { requireDb } from "@/lib/db";
+import { requireDb, runBatch } from "@/lib/db";
 import type { AppDb } from "@/lib/db";
 import { isNewlyLowStock, readLowStockThreshold } from "@/lib/inventory";
+import { apportionCents } from "@/lib/memberships";
 import {
   captureLowStockNotifications,
   markOrderPaid,
@@ -737,5 +741,170 @@ export const getOrderById = createServerFn({ method: "GET" })
       with: {
         items: true,
       },
+    });
+  });
+
+/**
+ * One-time workshop bundle purchase. Creates one reserved order with a
+ * pending seat in every included workshop in a single D1 batch: the
+ * reserve_seats trigger aborts the whole batch if any workshop is full, so a
+ * bundle can never hold only some of its seats. Stripe confirmation then
+ * flips every seat to registered through the normal markOrderPaid path.
+ */
+export const startBundleCheckout = createServerFn({ method: "POST" })
+  .inputValidator(
+    z.object({ bundleId: z.string().min(1), checkoutKey: z.string().uuid() })
+  )
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const sessionUser = context.session?.user;
+    if (!sessionUser) {
+      throw new Error("Sign in to reserve a bundle");
+    }
+    const db = requireDb(createDb());
+    const userId = sessionUser.id;
+
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(
+        JSON.stringify([userId, "bundle", data.bundleId, data.checkoutKey])
+      )
+    );
+    const orderId = Array.from(new Uint8Array(digest), (n) =>
+      n.toString(16).padStart(2, "0")
+    ).join("");
+
+    await releaseExpiredOrderReservations(db);
+    const prior = await db.query.orders.findFirst({
+      where: eq(orders.id, orderId),
+    });
+    if (prior) {
+      return resolveExistingOrderCheckout(db, prior, {
+        checkoutKey: data.checkoutKey,
+        userId,
+      });
+    }
+
+    const bundle = await db.query.workshopBundles.findFirst({
+      where: and(
+        eq(workshopBundles.id, data.bundleId),
+        eq(workshopBundles.isActive, true)
+      ),
+    });
+    if (!bundle) {
+      throw new Error("This bundle is no longer available");
+    }
+    const included = await db
+      .select({
+        id: events.id,
+        isActive: events.isActive,
+        startDate: events.startDate,
+        title: events.title,
+      })
+      .from(workshopBundleItems)
+      .innerJoin(events, eq(workshopBundleItems.eventId, events.id))
+      .where(eq(workshopBundleItems.bundleId, bundle.id))
+      .orderBy(workshopBundleItems.sortOrder, events.startDate);
+    if (included.length < 2) {
+      throw new Error("This bundle is no longer available");
+    }
+    const now = Date.now();
+    if (included.some((e) => !e.isActive || e.startDate.getTime() <= now)) {
+      throw new Error("A workshop in this bundle has already started");
+    }
+    const existingSeats = await db
+      .select({ eventId: eventRegistrations.eventId })
+      .from(eventRegistrations)
+      .where(
+        and(
+          eq(eventRegistrations.userId, userId),
+          inArray(
+            eventRegistrations.eventId,
+            included.map((e) => e.id)
+          ),
+          inArray(eventRegistrations.status, ["pending_payment", "registered"])
+        )
+      );
+    if (existingSeats.length > 0) {
+      throw new Error(
+        "You already have a seat in one of these workshops. Book the others individually."
+      );
+    }
+
+    const totalCents = Math.round(bundle.price * 100);
+    const shares = apportionCents(totalCents, included.length);
+    const total = totalCents / 100;
+    const orderNumber = `RLX-${orderId.slice(0, 16).toUpperCase()}`;
+    const writes = [];
+    for (const [index, workshop] of included.entries()) {
+      writes.push(
+        db.insert(orderItems).values({
+          id: crypto.randomUUID(),
+          orderId,
+          price: (shares[index] ?? 0) / 100,
+          productId: workshop.id,
+          quantity: 1,
+          title: `${bundle.title}: ${workshop.title}`,
+        }),
+        db.insert(eventRegistrations).values({
+          eventId: workshop.id,
+          id: crypto.randomUUID(),
+          orderId,
+          paymentStatus: "pending",
+          seats: 1,
+          status: "pending_payment",
+          userId,
+        })
+      );
+    }
+    const insertOrder = db.insert(orders).values({
+      bundleId: bundle.id,
+      deliveryMethod: "pickup",
+      email: sessionUser.email,
+      id: orderId,
+      name: sessionUser.name || sessionUser.email,
+      notes: `Workshop bundle: ${bundle.title}`,
+      orderNumber,
+      paymentStatus: "unpaid",
+      reservationStatus: "reserved",
+      shippingCost: 0,
+      status: "pending",
+      stripeCheckoutExpiresAt:
+        total > 0 ? new Date(now + STRIPE_CHECKOUT_TTL_MS) : null,
+      subtotal: total,
+      tax: 0,
+      total,
+      userId,
+    });
+
+    try {
+      await runBatch(db, [insertOrder, ...writes]);
+    } catch (error) {
+      const committed = await db.query.orders.findFirst({
+        where: eq(orders.id, orderId),
+      });
+      if (committed) {
+        return resolveExistingOrderCheckout(db, committed, {
+          checkoutKey: data.checkoutKey,
+          userId,
+        });
+      }
+      const message = error instanceof Error ? error.message : "";
+      throw new Error(
+        message.includes("Workshop unavailable")
+          ? "One of the workshops in this bundle is full"
+          : "Could not reserve this bundle",
+        { cause: error }
+      );
+    }
+    const created = await db.query.orders.findFirst({
+      where: eq(orders.id, orderId),
+    });
+    if (!created) {
+      throw new Error("Order could not be created");
+    }
+    return resolveExistingOrderCheckout(db, created, {
+      checkoutKey: data.checkoutKey,
+      userId,
     });
   });
