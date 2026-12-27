@@ -10,10 +10,8 @@ export default function Footer({
 }: {
   initialContact: BusinessContact | null;
 }) {
-  const { data: contact } = useQuery({
-    ...footerContactQueryOptions(),
-    placeholderData: initialContact ?? undefined,
-  });
+  const { data } = useQuery(footerContactQueryOptions());
+  const contact = data ?? initialContact;
   const address =
     contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
   const phone = contact?.phone ?? "(501) 404-8696";
