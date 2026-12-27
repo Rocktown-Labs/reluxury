@@ -53,6 +53,10 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
           rel: "preconnect",
         },
         {
+          href: "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300..700&family=Playfair+Display:wght@400..900&display=swap",
+          rel: "stylesheet",
+        },
+        {
           href: "/favicon.jpg",
           rel: "icon",
           type: "image/jpeg",
@@ -165,6 +169,7 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
 });
 
 function RootDocument() {
+  const { contact } = Route.useLoaderData();
   return (
     <html lang="en" className="dark">
       <head>
@@ -177,7 +182,7 @@ function RootDocument() {
             <main className="flex-1">
               <Outlet />
             </main>
-            <Footer />
+            <Footer initialContact={contact} />
           </div>
           <Toaster richColors />
         </QueryClientProvider>
