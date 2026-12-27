@@ -24,6 +24,12 @@ export const getRouter = () => {
     Sentry.init({
       dsn: "https://f9b043523361c4f6d1499e357ce17ab1@o4510278858309632.ingest.us.sentry.io/4511468981059584",
       enableLogs: true,
+      ignoreErrors: [
+        // Facebook in-app browser (iabjs) noise: its injected navigation
+        // logger fires on beforeunload after the WebView bridge is gone.
+        /Java object is gone/,
+        /Error invoking postMessage/,
+      ],
       integrations: [
         Sentry.tanstackRouterBrowserTracingIntegration(router),
         Sentry.replayIntegration({ maskAllInputs: true }),
