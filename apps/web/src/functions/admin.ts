@@ -64,6 +64,7 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SHIPPO_API_KEY_SETTING = "shippo_api_key";
 const PRODUCT_LINKED_TO_ORDER_MESSAGE =
   "Products linked to orders cannot be deleted";
+const DUPLICATE_PRODUCT_SLUG_REASON = "duplicate_slug";
 
 function isForeignKeyConstraintError(error: unknown): boolean {
   let currentError: unknown = error;
@@ -239,27 +240,43 @@ export const adminCreateProduct = createServerFn({ method: "POST" })
     requireStaffPermission(context, "products.manage");
     const db = createDb();
     const id = crypto.randomUUID();
-
-    await db.insert(products).values({
-      brand: data.brand,
-      categoryId: data.categoryId,
-      colors: data.colors ? JSON.stringify(data.colors) : null,
-      condition: data.condition,
-      description: data.description,
-      featured: data.featured,
-      gender: data.gender,
-      id,
-      isActive: data.isActive,
-      material: data.material,
-      price: data.price,
-      quantity: data.quantity,
-      salePrice: data.salePrice,
-      sizes: data.sizes ? JSON.stringify(data.sizes) : null,
-      sku: data.sku,
-      slug: data.slug,
-      tags: data.tags ? JSON.stringify(data.tags) : null,
-      title: data.title,
+    const existingProduct = await db.query.products.findFirst({
+      where: eq(products.slug, data.slug),
     });
+    if (existingProduct) {
+      return { reason: DUPLICATE_PRODUCT_SLUG_REASON, success: false };
+    }
+
+    try {
+      await db.insert(products).values({
+        brand: data.brand,
+        categoryId: data.categoryId,
+        colors: data.colors ? JSON.stringify(data.colors) : null,
+        condition: data.condition,
+        description: data.description,
+        featured: data.featured,
+        gender: data.gender,
+        id,
+        isActive: data.isActive,
+        material: data.material,
+        price: data.price,
+        quantity: data.quantity,
+        salePrice: data.salePrice,
+        sizes: data.sizes ? JSON.stringify(data.sizes) : null,
+        sku: data.sku,
+        slug: data.slug,
+        tags: data.tags ? JSON.stringify(data.tags) : null,
+        title: data.title,
+      });
+    } catch (error) {
+      const conflictingProduct = await db.query.products.findFirst({
+        where: eq(products.slug, data.slug),
+      });
+      if (conflictingProduct) {
+        return { reason: DUPLICATE_PRODUCT_SLUG_REASON, success: false };
+      }
+      throw error;
+    }
 
     if (data.imageUrls && data.imageUrls.length > 0) {
       for (let i = 0; i < data.imageUrls.length; i += 1) {
@@ -273,7 +290,7 @@ export const adminCreateProduct = createServerFn({ method: "POST" })
       }
     }
 
-    return { id };
+    return { id, success: true };
   });
 
 async function assertLinkedConsignmentUpdateAllowed(
@@ -543,7 +560,7 @@ export const adminDeleteProductImage = createServerFn({ method: "POST" })
       where: eq(productImages.id, id),
     });
     if (!image) {
-      throw new Error("Image not found");
+      return { success: true };
     }
     if (image.url.startsWith("data:")) {
       await db.delete(productImages).where(eq(productImages.id, id));

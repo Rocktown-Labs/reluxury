@@ -1851,7 +1851,7 @@ function ProductsAdmin({
 
         toast.success("Product updated successfully");
       } else {
-        await adminCreateProduct({
+        const result = await adminCreateProduct({
           data: {
             brand: formData.brand || undefined,
             categoryId: formData.categoryId,
@@ -1873,6 +1873,14 @@ function ProductsAdmin({
             title: formData.title,
           },
         });
+        if (!result.success) {
+          toast.error(
+            result.reason === "duplicate_slug"
+              ? "That product URL is already in use. Choose a different slug."
+              : "Failed to save product"
+          );
+          return;
+        }
         toast.success(`Product created with auto SKU: ${sku}`);
       }
       setIsModalOpen(false);
