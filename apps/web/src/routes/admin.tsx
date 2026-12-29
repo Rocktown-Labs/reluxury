@@ -1894,8 +1894,12 @@ function ProductsAdmin({
   };
 
   const handleDelete = async (id: string) => {
-    // oxlint-disable-next-line no-alert
-    if (!confirm("Are you sure you want to delete this product?")) {
+    if (
+      // oxlint-disable-next-line no-alert
+      !confirm(
+        "Remove this product from the storefront? If it is linked to an order, it will be archived; otherwise, it will be permanently deleted."
+      )
+    ) {
       return;
     }
     try {
@@ -1907,7 +1911,12 @@ function ProductsAdmin({
       await queryClient.invalidateQueries({
         queryKey: adminProductsQueryOptions().queryKey,
       });
-      toast.success("Product deleted");
+      toast.success(
+        result.archived
+          ? (result.message ??
+              "Product removed from the storefront and kept in order history.")
+          : "Product deleted"
+      );
     } catch {
       toast.error("Failed to delete product");
     }
@@ -1931,7 +1940,7 @@ function ProductsAdmin({
     if (
       // oxlint-disable-next-line no-alert
       !confirm(
-        `Delete ${selectedIds.length} selected products? This cannot be undone.`
+        `Remove ${selectedIds.length} selected products from the storefront? Items linked to orders will be archived; others will be permanently deleted.`
       )
     ) {
       return;
@@ -1946,7 +1955,17 @@ function ProductsAdmin({
       await queryClient.invalidateQueries({
         queryKey: adminProductsQueryOptions().queryKey,
       });
-      toast.success("Selected products deleted");
+      if (result.archived > 0 && result.deleted > 0) {
+        toast.success(
+          `${result.archived} removed from the storefront and kept in order history; ${result.deleted} permanently deleted`
+        );
+      } else if (result.archived > 0) {
+        toast.success(
+          `${result.archived} removed from the storefront and kept in order history`
+        );
+      } else {
+        toast.success("Selected products deleted");
+      }
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Failed to delete products"
@@ -2518,6 +2537,11 @@ function CategoriesAdmin({ categories }: { categories: any[] }) {
         description: "Authentic fine jewelry and watches",
         name: "Fine Jewelry",
         sortOrder: 7,
+      },
+      {
+        description: "Pants, skirts, shorts, and other bottoms",
+        name: "Bottoms",
+        sortOrder: 8,
       },
     ];
     try {
