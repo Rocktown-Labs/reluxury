@@ -162,6 +162,13 @@
       "when": 1798197418537,
       "tag": "0022_workshop_bundles_memberships",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1798556100000,
+      "tag": "0023_seed_bottoms_category",
+      "breakpoints": true
     }
   ]
 }

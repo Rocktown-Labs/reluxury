@@ -62,8 +62,6 @@ const IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const SHIPPO_API_KEY_SETTING = "shippo_api_key";
-const PRODUCT_LINKED_TO_ORDER_MESSAGE =
-  "Products linked to orders cannot be deleted";
 const DUPLICATE_PRODUCT_SLUG_REASON = "duplicate_slug";
 
 function isForeignKeyConstraintError(error: unknown): boolean {
@@ -437,21 +435,32 @@ export const adminDeleteProduct = createServerFn({ method: "POST" })
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "products.manage");
     const db = requireDb(createDb());
+    const archiveProduct = async (message: string) => {
+      await db
+        .update(products)
+        .set({ isActive: false })
+        .where(eq(products.id, id));
+      await auditAction({
+        action: "product.archived",
+        actorUserId: context.session?.user.id,
+        entityId: id,
+        entityType: "product",
+      });
+      return { archived: true as const, message, success: true as const };
+    };
     const [linkedOrderProduct] = await getLinkedOrderProducts(db, [id]);
     if (linkedOrderProduct) {
-      return {
-        message: `“${linkedOrderProduct.title}” is linked to an order and cannot be deleted.`,
-        success: false as const,
-      };
+      return archiveProduct(
+        `"${linkedOrderProduct.title}" is linked to an order. It was removed from the storefront and kept in order history.`
+      );
     }
     try {
       await db.delete(products).where(eq(products.id, id));
     } catch (error) {
       if (isForeignKeyConstraintError(error)) {
-        return {
-          message: PRODUCT_LINKED_TO_ORDER_MESSAGE,
-          success: false as const,
-        };
+        return archiveProduct(
+          "This product is linked to existing records. It was removed from the storefront and kept in order history."
+        );
       }
       throw error;
     }
@@ -471,39 +480,65 @@ export const adminBulkDeleteProducts = createServerFn({ method: "POST" })
     requireStaffPermission(context, "products.manage");
     const db = requireDb(createDb());
     const linkedOrderProducts = await getLinkedOrderProducts(db, ids);
-    if (linkedOrderProducts.length > 0) {
-      const shownTitles = linkedOrderProducts
-        .slice(0, 3)
-        .map((product) => `“${product.title}”`)
-        .join(", ");
-      const remainingCount = linkedOrderProducts.length - 3;
-      const moreText =
-        remainingCount > 0 ? `, plus ${remainingCount} more` : "";
-      return {
-        deleted: 0,
-        message: `Products linked to orders cannot be deleted: ${shownTitles}${moreText}.`,
-        success: false as const,
-      };
-    }
+    const linkedIds = [
+      ...new Set(linkedOrderProducts.map((product) => product.id)),
+    ];
+    const linkedIdSet = new Set(linkedIds);
+    const deletableIds = ids.filter((id: string) => !linkedIdSet.has(id));
+
     try {
-      await db.delete(products).where(inArray(products.id, ids));
+      if (deletableIds.length > 0) {
+        await db.delete(products).where(inArray(products.id, deletableIds));
+      }
     } catch (error) {
       if (isForeignKeyConstraintError(error)) {
+        await db
+          .update(products)
+          .set({ isActive: false })
+          .where(inArray(products.id, ids));
+        await auditAction({
+          action: "product.bulk_archived",
+          actorUserId: context.session?.user.id,
+          details: { count: ids.length },
+          entityType: "product",
+        });
         return {
+          archived: ids.length,
           deleted: 0,
-          message: PRODUCT_LINKED_TO_ORDER_MESSAGE,
-          success: false as const,
+          message:
+            "Products linked to existing records were removed from the storefront and kept for history.",
+          success: true as const,
         };
       }
       throw error;
     }
-    await auditAction({
-      action: "product.bulk_deleted",
-      actorUserId: context.session?.user.id,
-      details: { count: ids.length },
-      entityType: "product",
-    });
-    return { deleted: ids.length, message: null, success: true as const };
+
+    if (linkedIds.length > 0) {
+      await db
+        .update(products)
+        .set({ isActive: false })
+        .where(inArray(products.id, linkedIds));
+      await auditAction({
+        action: "product.bulk_archived",
+        actorUserId: context.session?.user.id,
+        details: { count: linkedIds.length },
+        entityType: "product",
+      });
+    }
+    if (deletableIds.length > 0) {
+      await auditAction({
+        action: "product.bulk_deleted",
+        actorUserId: context.session?.user.id,
+        details: { count: deletableIds.length },
+        entityType: "product",
+      });
+    }
+    return {
+      archived: linkedIds.length,
+      deleted: deletableIds.length,
+      message: null,
+      success: true as const,
+    };
   });
 
 export const adminUploadProductImage = createServerFn({ method: "POST" })
