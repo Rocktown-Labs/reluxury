@@ -2,7 +2,7 @@ import type { createAuth } from "@reluxury/auth";
 import { AGENT_CONNECT_PAGE } from "@reluxury/auth/agent";
 
 import { encodePendingAuthorize } from "@/lib/agent-pending";
-import { loadStaff } from "@/middleware/auth";
+import { loadStaff } from "@/lib/agent-principal";
 
 export const AGENT_AUTHORIZE_PATH = "/api/auth/mcp/authorize";
 export const AGENT_TOKEN_PATH = "/api/auth/mcp/token";

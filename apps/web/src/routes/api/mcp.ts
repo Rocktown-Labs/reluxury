@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { resolveAgent } from "@/lib/agent-principal";
+import type { AgentInfo } from "@/lib/agent-principal";
 import { auditAction } from "@/lib/audit";
 import { ADMIN_MCP_INFO, adminTools } from "@/lib/mcp/admin-tools";
 import { handleMcpHttp } from "@/lib/mcp/protocol";
 import type { McpTool } from "@/lib/mcp/protocol";
-import { resolveAgent } from "@/middleware/auth";
-import type { AgentInfo } from "@/middleware/auth";
 
 // Bearer-token API with no cookies, so any origin may call it.
 const CORS_HEADERS = {

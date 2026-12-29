@@ -21,12 +21,12 @@ import {
   decodePendingAuthorize,
   encodePendingAuthorize,
 } from "@/lib/agent-pending";
+import { resolveAgent } from "@/lib/agent-principal";
 import {
   defineTool,
   handleMcpHttp,
   handleMcpMessage,
 } from "@/lib/mcp/protocol";
-import { resolveAgent } from "@/middleware/auth";
 
 vi.mock("@tanstack/react-start", () => ({
   createMiddleware: () => ({
