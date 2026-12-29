@@ -18,7 +18,6 @@ import { decodePendingAuthorize } from "@/lib/agent-pending";
 import { authClient } from "@/lib/auth-client";
 
 const searchSchema = z.object({
-  client_id: z.string().max(200).optional(),
   consent_code: z.string().max(500).optional(),
   error: z.string().max(100).optional(),
   pending: z.string().max(8000).optional(),
@@ -50,8 +49,8 @@ export const Route = createFileRoute("/connect-agent")({
     ],
   }),
   loader: ({ deps }) =>
-    getAgentConnectState({ data: { clientId: deps.clientId } }),
-  loaderDeps: ({ search }) => ({ clientId: search.client_id }),
+    getAgentConnectState({ data: { consentCode: deps.consentCode } }),
+  loaderDeps: ({ search }) => ({ consentCode: search.consent_code }),
   validateSearch: searchSchema,
 });
 
@@ -116,7 +115,23 @@ function ConnectAgentPage() {
     return <ResumeAuthorize query={pendingQuery} />;
   }
 
-  if (search.consent_code) {
+  if (search.consent_code && !state.client) {
+    return (
+      <Shell>
+        <Card>
+          <CardHeader>
+            <CardTitle>This request has expired</CardTitle>
+            <CardDescription>
+              Approval links last a few minutes and work once. Start the
+              connection again from your agent.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (search.consent_code && state.client) {
     return (
       <ConsentCard
         client={state.client}
@@ -166,7 +181,7 @@ function ConsentCard({
   consentCode,
   userEmail,
 }: {
-  client: { name: string; redirectHosts: string[] } | null;
+  client: { name: string; redirectHost: string };
   consentCode: string;
   userEmail: string | null;
 }) {
@@ -198,27 +213,22 @@ function ConsentCard({
     }
   };
 
-  const name = client?.name ?? "An AI agent";
   return (
     <Shell>
       <Card>
         <CardHeader>
-          <CardTitle>{name} wants to manage the shop for you</CardTitle>
+          <CardTitle>{client.name} wants to manage the shop for you</CardTitle>
           <CardDescription>
             It will act as {userEmail ?? "you"}. Only allow this if you started
             the connection from your own agent just now.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
-          {client && client.redirectHosts.length > 0 && (
-            <p className="rounded-md border bg-muted/40 p-3 text-sm">
-              After you answer, you go back to{" "}
-              <span className="font-medium">
-                {client.redirectHosts.join(", ")}
-              </span>
-              . If you do not recognise this address, choose Deny.
-            </p>
-          )}
+          <p className="rounded-md border bg-muted/40 p-3 text-sm">
+            After you answer, you go back to{" "}
+            <span className="font-medium">{client.redirectHost}</span>. If you
+            do not recognise this address, choose Deny.
+          </p>
           <PermissionList items={CAN_DO} title="It will be able to" />
           <PermissionList items={CANNOT_DO} title="It will not be able to" />
           <p className="text-muted-foreground text-sm">

@@ -1,8 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { auditAction } from "@/lib/audit";
 import { ADMIN_MCP_INFO, adminTools } from "@/lib/mcp/admin-tools";
 import { handleMcpHttp } from "@/lib/mcp/protocol";
+import type { McpTool } from "@/lib/mcp/protocol";
 import { resolveAgent } from "@/middleware/auth";
+import type { AgentInfo } from "@/middleware/auth";
 
 // Bearer-token API with no cookies, so any origin may call it.
 const CORS_HEADERS = {
@@ -43,11 +46,41 @@ function unauthorized(request: Request): Response {
   );
 }
 
+/**
+ * Records every change an agent makes, on top of the audit entries the admin
+ * functions already write, so the owner can tell agent edits from their own.
+ */
+function auditedTools(agent: AgentInfo, userId: string): McpTool[] {
+  return adminTools.map((tool) =>
+    tool.annotations?.readOnlyHint
+      ? tool
+      : {
+          ...tool,
+          run: async (input) => {
+            const output = await tool.run(input);
+            await auditAction({
+              action: "agent.tool_call",
+              actorUserId: userId,
+              details: { agent: agent.clientName, tool: tool.name },
+              entityId: agent.clientId,
+              entityType: "oauth_client",
+            });
+            return output;
+          },
+        }
+  );
+}
+
 async function handle(request: Request): Promise<Response> {
-  if (request.method === "POST" && !(await resolveAgent(request))) {
+  if (request.method !== "POST") {
+    return withCors(await handleMcpHttp(request, adminTools, ADMIN_MCP_INFO));
+  }
+  const principal = await resolveAgent(request);
+  if (!principal) {
     return withCors(unauthorized(request));
   }
-  return withCors(await handleMcpHttp(request, adminTools, ADMIN_MCP_INFO));
+  const tools = auditedTools(principal.agent, principal.session.user.id);
+  return withCors(await handleMcpHttp(request, tools, ADMIN_MCP_INFO));
 }
 
 export const Route = createFileRoute("/api/mcp")({

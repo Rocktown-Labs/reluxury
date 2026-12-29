@@ -1,3 +1,4 @@
+import { createAuth } from "@reluxury/auth";
 import { createDb } from "@reluxury/db";
 import { oauthAccessToken, oauthApplication } from "@reluxury/db/schema";
 import { createServerFn } from "@tanstack/react-start";
@@ -8,33 +9,66 @@ import { auditAction } from "@/lib/audit";
 import { isFullAccess } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
-function redirectHosts(redirectUrls: string): string[] {
-  const hosts = redirectUrls.split(",").flatMap((value) => {
-    try {
-      return [new URL(value.trim()).host];
-    } catch {
-      return [];
-    }
-  });
-  return [...new Set(hosts)];
+interface PendingConsent {
+  clientId?: unknown;
+  redirectURI?: unknown;
+  requireConsent?: unknown;
+  userId?: unknown;
 }
 
-/** What the connect page needs: who is signed in and which agent is asking. */
+function hostOf(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  try {
+    return new URL(value).host;
+  } catch {
+    return null;
+  }
+}
+
+function parsePending(value: string | undefined): PendingConsent {
+  try {
+    return JSON.parse(value ?? "{}") as PendingConsent;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * What the connect page needs: who is signed in and, for a consent screen,
+ * which agent is asking and where the answer goes. Both come from the
+ * stored request behind the consent code, never from the page address, so
+ * a crafted link cannot dress one agent up as another.
+ */
 export const getAgentConnectState = createServerFn({ method: "GET" })
-  .inputValidator(z.object({ clientId: z.string().max(200).optional() }))
+  .inputValidator(z.object({ consentCode: z.string().max(500).optional() }))
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     const { session } = context;
-    let client: { name: string; redirectHosts: string[] } | null = null;
-    if (data.clientId && session) {
-      const row = await createDb().query.oauthApplication.findFirst({
-        where: eq(oauthApplication.clientId, data.clientId),
-      });
-      if (row && row.disabled !== true) {
-        client = {
-          name: row.name || "An AI agent",
-          redirectHosts: redirectHosts(row.redirectUrls),
-        };
+    let client: { name: string; redirectHost: string } | null = null;
+    if (data.consentCode && session && !session.agent) {
+      const authContext = await createAuth().$context;
+      const verification =
+        await authContext.internalAdapter.findVerificationValue(
+          data.consentCode
+        );
+      const pending = parsePending(verification?.value);
+      const redirectHost = hostOf(pending.redirectURI);
+      if (
+        verification &&
+        verification.expiresAt.getTime() > Date.now() &&
+        pending.requireConsent === true &&
+        pending.userId === session.user.id &&
+        typeof pending.clientId === "string" &&
+        redirectHost
+      ) {
+        const row = await createDb().query.oauthApplication.findFirst({
+          where: eq(oauthApplication.clientId, pending.clientId),
+        });
+        if (row && row.disabled !== true) {
+          client = { name: row.name || "An AI agent", redirectHost };
+        }
       }
     }
     return {
