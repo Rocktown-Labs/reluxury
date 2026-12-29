@@ -210,29 +210,29 @@ export const adminGetProducts = createServerFn({ method: "GET" })
     });
   });
 
+export const adminCreateProductInput = z.object({
+  brand: z.string().optional(),
+  categoryId: z.string().optional(),
+  colors: z.array(z.string()).optional(),
+  condition: z.enum(["new", "like_new", "excellent", "good", "fair"]),
+  description: z.string().optional(),
+  featured: z.boolean().default(false),
+  gender: z.enum(["women", "men", "unisex"]),
+  imageUrls: z.array(z.string()).optional(),
+  isActive: z.boolean().default(true),
+  material: z.string().optional(),
+  price: z.number(),
+  quantity: z.number().default(1),
+  salePrice: z.number().optional(),
+  sizes: z.array(z.string()).optional(),
+  sku: z.string().optional(),
+  slug: z.string(),
+  tags: z.array(z.string()).optional(),
+  title: z.string(),
+});
+
 export const adminCreateProduct = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      brand: z.string().optional(),
-      categoryId: z.string().optional(),
-      colors: z.array(z.string()).optional(),
-      condition: z.enum(["new", "like_new", "excellent", "good", "fair"]),
-      description: z.string().optional(),
-      featured: z.boolean().default(false),
-      gender: z.enum(["women", "men", "unisex"]),
-      imageUrls: z.array(z.string()).optional(),
-      isActive: z.boolean().default(true),
-      material: z.string().optional(),
-      price: z.number(),
-      quantity: z.number().default(1),
-      salePrice: z.number().optional(),
-      sizes: z.array(z.string()).optional(),
-      sku: z.string().optional(),
-      slug: z.string(),
-      tags: z.array(z.string()).optional(),
-      title: z.string(),
-    })
-  )
+  .inputValidator(adminCreateProductInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");
@@ -343,30 +343,30 @@ async function assertLinkedConsignmentUpdateAllowed(
   }
 }
 
+export const adminUpdateProductInput = z.object({
+  brand: z.string().optional().nullable(),
+  categoryId: z.string().optional().nullable(),
+  colors: z.array(z.string()).optional(),
+  condition: z
+    .enum(["new", "like_new", "excellent", "good", "fair"])
+    .optional(),
+  description: z.string().optional().nullable(),
+  featured: z.boolean().optional(),
+  gender: z.enum(["women", "men", "unisex"]).optional(),
+  id: z.string(),
+  isActive: z.boolean().optional(),
+  material: z.string().optional().nullable(),
+  price: z.number().optional(),
+  quantity: z.number().optional(),
+  salePrice: z.number().optional().nullable(),
+  sizes: z.array(z.string()).optional(),
+  sku: z.string().optional().nullable(),
+  tags: z.array(z.string()).optional(),
+  title: z.string().optional(),
+});
+
 export const adminUpdateProduct = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      brand: z.string().optional().nullable(),
-      categoryId: z.string().optional().nullable(),
-      colors: z.array(z.string()).optional(),
-      condition: z
-        .enum(["new", "like_new", "excellent", "good", "fair"])
-        .optional(),
-      description: z.string().optional().nullable(),
-      featured: z.boolean().optional(),
-      gender: z.enum(["women", "men", "unisex"]).optional(),
-      id: z.string(),
-      isActive: z.boolean().optional(),
-      material: z.string().optional().nullable(),
-      price: z.number().optional(),
-      quantity: z.number().optional(),
-      salePrice: z.number().optional().nullable(),
-      sizes: z.array(z.string()).optional(),
-      sku: z.string().optional().nullable(),
-      tags: z.array(z.string()).optional(),
-      title: z.string().optional(),
-    })
-  )
+  .inputValidator(adminUpdateProductInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");
@@ -429,8 +429,10 @@ export const adminUpdateProduct = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminDeleteProductInput = z.string();
+
 export const adminDeleteProduct = createServerFn({ method: "POST" })
-  .inputValidator(z.string())
+  .inputValidator(adminDeleteProductInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "products.manage");
@@ -585,8 +587,10 @@ export const adminUploadProductImage = createServerFn({ method: "POST" })
     };
   });
 
+export const adminDeleteProductImageInput = z.string();
+
 export const adminDeleteProductImage = createServerFn({ method: "POST" })
-  .inputValidator(z.string())
+  .inputValidator(adminDeleteProductImageInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "products.manage");
@@ -615,13 +619,13 @@ export const adminDeleteProductImage = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminSetPrimaryImageInput = z.object({
+  imageId: z.string(),
+  productId: z.string(),
+});
+
 export const adminSetPrimaryImage = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      imageId: z.string(),
-      productId: z.string(),
-    })
-  )
+  .inputValidator(adminSetPrimaryImageInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");
@@ -637,13 +641,13 @@ export const adminSetPrimaryImage = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminAddProductImagesInput = z.object({
+  productId: z.string(),
+  urls: z.array(z.string()),
+});
+
 export const adminAddProductImages = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      productId: z.string(),
-      urls: z.array(z.string()),
-    })
-  )
+  .inputValidator(adminAddProductImagesInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");
@@ -681,22 +685,22 @@ export const adminGetOrders = createServerFn({ method: "GET" })
     });
   });
 
+export const adminUpdateOrderStatusInput = z.object({
+  adminNotes: z.string().optional(),
+  id: z.string(),
+  status: z.enum([
+    "pending",
+    "confirmed",
+    "preparing",
+    "ready_for_pickup",
+    "shipped",
+    "completed",
+    "cancelled",
+  ]),
+});
+
 export const adminUpdateOrderStatus = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      adminNotes: z.string().optional(),
-      id: z.string(),
-      status: z.enum([
-        "pending",
-        "confirmed",
-        "preparing",
-        "ready_for_pickup",
-        "shipped",
-        "completed",
-        "cancelled",
-      ]),
-    })
-  )
+  .inputValidator(adminUpdateOrderStatusInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "orders.manage");
@@ -758,21 +762,21 @@ export const adminGetEvents = createServerFn({ method: "GET" })
     });
   });
 
+export const adminCreateEventInput = z.object({
+  capacity: z.number().optional(),
+  description: z.string().optional(),
+  endDate: z.string().datetime().optional(),
+  imageUrl: z.string().optional(),
+  instructor: z.string().optional(),
+  location: z.string().optional(),
+  price: z.number().default(0),
+  slug: z.string(),
+  startDate: z.string().datetime(),
+  title: z.string(),
+});
+
 export const adminCreateEvent = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      capacity: z.number().optional(),
-      description: z.string().optional(),
-      endDate: z.string().datetime().optional(),
-      imageUrl: z.string().optional(),
-      instructor: z.string().optional(),
-      location: z.string().optional(),
-      price: z.number().default(0),
-      slug: z.string(),
-      startDate: z.string().datetime(),
-      title: z.string(),
-    })
-  )
+  .inputValidator(adminCreateEventInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "workshops.manage");
@@ -804,22 +808,22 @@ export const adminCreateEvent = createServerFn({ method: "POST" })
     return { id };
   });
 
+export const adminUpdateEventInput = z.object({
+  capacity: z.number().optional().nullable(),
+  description: z.string().optional().nullable(),
+  endDate: z.string().datetime().optional().nullable(),
+  id: z.string(),
+  imageUrl: z.string().optional().nullable(),
+  instructor: z.string().optional().nullable(),
+  isActive: z.boolean().optional(),
+  location: z.string().optional().nullable(),
+  price: z.number().optional(),
+  startDate: z.string().datetime().optional(),
+  title: z.string().optional(),
+});
+
 export const adminUpdateEvent = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      capacity: z.number().optional().nullable(),
-      description: z.string().optional().nullable(),
-      endDate: z.string().datetime().optional().nullable(),
-      id: z.string(),
-      imageUrl: z.string().optional().nullable(),
-      instructor: z.string().optional().nullable(),
-      isActive: z.boolean().optional(),
-      location: z.string().optional().nullable(),
-      price: z.number().optional(),
-      startDate: z.string().datetime().optional(),
-      title: z.string().optional(),
-    })
-  )
+  .inputValidator(adminUpdateEventInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "workshops.manage");
@@ -873,8 +877,10 @@ export const adminUpdateEvent = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminDeleteEventInput = z.string();
+
 export const adminDeleteEvent = createServerFn({ method: "POST" })
-  .inputValidator(z.string())
+  .inputValidator(adminDeleteEventInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "workshops.manage");
@@ -923,17 +929,17 @@ export const adminGetAlterations = createServerFn({ method: "GET" })
     });
   });
 
+export const adminUpdateAlterationInput = z.object({
+  adminNotes: z.string().optional().nullable(),
+  id: z.string(),
+  price: z.number().optional().nullable(),
+  status: z
+    .enum(["pending", "approved", "in_progress", "completed", "cancelled"])
+    .optional(),
+});
+
 export const adminUpdateAlteration = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      adminNotes: z.string().optional().nullable(),
-      id: z.string(),
-      price: z.number().optional().nullable(),
-      status: z
-        .enum(["pending", "approved", "in_progress", "completed", "cancelled"])
-        .optional(),
-    })
-  )
+  .inputValidator(adminUpdateAlterationInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "alterations.manage");
@@ -1160,19 +1166,19 @@ export const adminGetPromotions = createServerFn({ method: "GET" })
     return db.select().from(promotions).orderBy(desc(promotions.createdAt));
   });
 
+export const adminCreatePromotionInput = z.object({
+  buttonLink: z.string().optional(),
+  buttonText: z.string().optional(),
+  description: z.string().optional(),
+  displayLocation: z.enum(["homepage", "shop", "both"]).default("both"),
+  imageUrl: z.string().optional(),
+  sortOrder: z.number().default(0),
+  subtitle: z.string().optional(),
+  title: z.string(),
+});
+
 export const adminCreatePromotion = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      buttonLink: z.string().optional(),
-      buttonText: z.string().optional(),
-      description: z.string().optional(),
-      displayLocation: z.enum(["homepage", "shop", "both"]).default("both"),
-      imageUrl: z.string().optional(),
-      sortOrder: z.number().default(0),
-      subtitle: z.string().optional(),
-      title: z.string(),
-    })
-  )
+  .inputValidator(adminCreatePromotionInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "marketing.manage");
@@ -1182,21 +1188,21 @@ export const adminCreatePromotion = createServerFn({ method: "POST" })
     return { id };
   });
 
+export const adminUpdatePromotionInput = z.object({
+  buttonLink: z.string().optional().nullable(),
+  buttonText: z.string().optional().nullable(),
+  description: z.string().optional().nullable(),
+  displayLocation: z.enum(["homepage", "shop", "both"]).optional(),
+  id: z.string(),
+  imageUrl: z.string().optional().nullable(),
+  isActive: z.boolean().optional(),
+  sortOrder: z.number().optional(),
+  subtitle: z.string().optional().nullable(),
+  title: z.string().optional(),
+});
+
 export const adminUpdatePromotion = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      buttonLink: z.string().optional().nullable(),
-      buttonText: z.string().optional().nullable(),
-      description: z.string().optional().nullable(),
-      displayLocation: z.enum(["homepage", "shop", "both"]).optional(),
-      id: z.string(),
-      imageUrl: z.string().optional().nullable(),
-      isActive: z.boolean().optional(),
-      sortOrder: z.number().optional(),
-      subtitle: z.string().optional().nullable(),
-      title: z.string().optional(),
-    })
-  )
+  .inputValidator(adminUpdatePromotionInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "marketing.manage");
@@ -1206,8 +1212,10 @@ export const adminUpdatePromotion = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminDeletePromotionInput = z.string();
+
 export const adminDeletePromotion = createServerFn({ method: "POST" })
-  .inputValidator(z.string())
+  .inputValidator(adminDeletePromotionInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "marketing.manage");
@@ -1282,8 +1290,10 @@ export const adminGetStats = createServerFn({ method: "GET" })
     };
   });
 
+export const adminGetOrderByIdInput = z.string();
+
 export const adminGetOrderById = createServerFn({ method: "GET" })
-  .inputValidator(z.string())
+  .inputValidator(adminGetOrderByIdInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: orderId }) => {
     requireStaffPermission(context, "orders.manage");
@@ -1297,8 +1307,10 @@ export const adminGetOrderById = createServerFn({ method: "GET" })
     });
   });
 
+export const adminGetAlterationByIdInput = z.string();
+
 export const adminGetAlterationById = createServerFn({ method: "GET" })
-  .inputValidator(z.string())
+  .inputValidator(adminGetAlterationByIdInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "alterations.manage");
@@ -1311,8 +1323,10 @@ export const adminGetAlterationById = createServerFn({ method: "GET" })
     });
   });
 
+export const adminGetEventByIdInput = z.string();
+
 export const adminGetEventById = createServerFn({ method: "GET" })
-  .inputValidator(z.string())
+  .inputValidator(adminGetEventByIdInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "workshops.manage");
@@ -1409,22 +1423,22 @@ export const adminGetAbandonedCarts = createServerFn({ method: "GET" })
       );
   });
 
+export const adminCreateAlterationInput = z.object({
+  adminNotes: z.string().optional().nullable(),
+  itemDescription: z.string().min(1),
+  notes: z.string().optional(),
+  preferredDate: z.string().datetime(),
+  preferredTime: z.string().optional(),
+  price: z.number().optional().nullable(),
+  serviceType: z.string().min(1),
+  status: z
+    .enum(["pending", "approved", "in_progress", "completed", "cancelled"])
+    .default("pending"),
+  userId: z.string(),
+});
+
 export const adminCreateAlteration = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      adminNotes: z.string().optional().nullable(),
-      itemDescription: z.string().min(1),
-      notes: z.string().optional(),
-      preferredDate: z.string().datetime(),
-      preferredTime: z.string().optional(),
-      price: z.number().optional().nullable(),
-      serviceType: z.string().min(1),
-      status: z
-        .enum(["pending", "approved", "in_progress", "completed", "cancelled"])
-        .default("pending"),
-      userId: z.string(),
-    })
-  )
+  .inputValidator(adminCreateAlterationInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "alterations.manage");
@@ -1445,16 +1459,16 @@ export const adminCreateAlteration = createServerFn({ method: "POST" })
     return { id, success: true };
   });
 
+export const adminUpdateFooterContactInput = z.object({
+  address: z.string().min(1),
+  businessName: z.string().optional(),
+  email: z.string().optional(),
+  hours: z.string().min(1),
+  phone: z.string().min(1),
+});
+
 export const adminUpdateFooterContact = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      address: z.string().min(1),
-      businessName: z.string().optional(),
-      email: z.string().optional(),
-      hours: z.string().min(1),
-      phone: z.string().min(1),
-    })
-  )
+  .inputValidator(adminUpdateFooterContactInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "settings.manage");
@@ -1618,15 +1632,15 @@ export const adminUpdateLowStockThreshold = createServerFn({ method: "POST" })
     return { success: true, threshold: data.threshold };
   });
 
+export const adminCreateCategoryInput = z.object({
+  description: z.string().optional(),
+  isActive: z.boolean().default(true),
+  name: z.string().min(1),
+  sortOrder: z.number().default(0),
+});
+
 export const adminCreateCategory = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      description: z.string().optional(),
-      isActive: z.boolean().default(true),
-      name: z.string().min(1),
-      sortOrder: z.number().default(0),
-    })
-  )
+  .inputValidator(adminCreateCategoryInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");
@@ -1646,8 +1660,10 @@ export const adminCreateCategory = createServerFn({ method: "POST" })
     return { id, success: true };
   });
 
+export const adminDeleteCategoryInput = z.string();
+
 export const adminDeleteCategory = createServerFn({ method: "POST" })
-  .inputValidator(z.string())
+  .inputValidator(adminDeleteCategoryInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data: id }) => {
     requireStaffPermission(context, "products.manage");
@@ -1662,16 +1678,16 @@ export const adminDeleteCategory = createServerFn({ method: "POST" })
     return { success: true };
   });
 
+export const adminUpdateCategoryInput = z.object({
+  description: z.string().optional().nullable(),
+  id: z.string(),
+  isActive: z.boolean().optional(),
+  name: z.string().min(1).optional(),
+  sortOrder: z.number().optional(),
+});
+
 export const adminUpdateCategory = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      description: z.string().optional().nullable(),
-      id: z.string(),
-      isActive: z.boolean().optional(),
-      name: z.string().min(1).optional(),
-      sortOrder: z.number().optional(),
-    })
-  )
+  .inputValidator(adminUpdateCategoryInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "products.manage");

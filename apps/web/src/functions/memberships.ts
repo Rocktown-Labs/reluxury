@@ -421,16 +421,16 @@ export const adminGetWorkshopBundles = createServerFn({ method: "GET" })
     return loadBundles(requireDb(createDb()), { includeInactive: true });
   });
 
+export const adminSaveWorkshopBundleInput = z.object({
+  eventIds: z.array(z.string().min(1)).min(MIN_BUNDLE_WORKSHOPS).max(20),
+  id: z.string().optional(),
+  isActive: z.boolean().optional(),
+  price: z.number().min(0).max(100_000),
+  title: z.string().trim().min(1).max(120),
+});
+
 export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
-  .inputValidator(
-    z.object({
-      eventIds: z.array(z.string().min(1)).min(MIN_BUNDLE_WORKSHOPS).max(20),
-      id: z.string().optional(),
-      isActive: z.boolean().optional(),
-      price: z.number().min(0).max(100_000),
-      title: z.string().trim().min(1).max(120),
-    })
-  )
+  .inputValidator(adminSaveWorkshopBundleInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "workshops.manage");
@@ -500,8 +500,12 @@ export const adminSaveWorkshopBundle = createServerFn({ method: "POST" })
     return { id };
   });
 
+export const adminDeleteWorkshopBundleInput = z.object({
+  id: z.string().min(1),
+});
+
 export const adminDeleteWorkshopBundle = createServerFn({ method: "POST" })
-  .inputValidator(z.object({ id: z.string().min(1) }))
+  .inputValidator(adminDeleteWorkshopBundleInput)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
     requireStaffPermission(context, "workshops.manage");
