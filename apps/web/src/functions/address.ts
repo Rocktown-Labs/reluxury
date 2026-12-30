@@ -2,40 +2,18 @@ import { env } from "@reluxury/env/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import {
-  VALIDATION_UNAVAILABLE,
-  buildRadarValidateUrl,
-  interpretRadarValidation,
-} from "@/lib/address-validation";
-import type { AddressValidationResult } from "@/lib/address-validation";
+import { lookupMatch, lookupSuggestions } from "@/lib/geoapify";
 
-export interface AddressSuggestion {
-  city: string;
-  label: string;
-  state: string;
-  street: string;
-  zip: string;
-}
+export type { AddressMatch, AddressSuggestion } from "@/lib/geoapify";
 
-const RADAR_AUTOCOMPLETE_URL = "https://api.radar.io/v1/search/autocomplete";
-
-function radarKey(): string {
+/** The Geoapify key stays on the server; the browser only sees results. */
+function geoapifyKey(): string {
   try {
     const record = env as unknown as Record<string, string | undefined>;
-    return record.RADAR_SECRET_KEY ?? "";
+    return record.GEOAPIFY_API_KEY ?? "";
   } catch {
     return "";
   }
-}
-
-interface RadarAutocompleteResult {
-  addressLabel?: string;
-  city?: string;
-  countryCode?: string;
-  formattedAddress?: string;
-  postalCode?: string;
-  stateCode?: string;
-  street?: string;
 }
 
 export const searchAddresses = createServerFn({ method: "POST" })
@@ -44,52 +22,14 @@ export const searchAddresses = createServerFn({ method: "POST" })
       query: z.string().trim().min(3).max(100),
     })
   )
-  .handler(async ({ data }) => {
-    const key = radarKey();
-    if (!key) {
-      return { configured: false, suggestions: [] as AddressSuggestion[] };
-    }
-    try {
-      const url = `${RADAR_AUTOCOMPLETE_URL}?${new URLSearchParams({
-        country: "US",
-        limit: "5",
-        query: data.query,
-      }).toString()}`;
-      const response = await fetch(url, {
-        headers: { Authorization: key },
-      });
-      if (!response.ok) {
-        throw new Error(`Radar returned ${response.status}`);
-      }
-      const json = (await response.json()) as {
-        addresses?: RadarAutocompleteResult[];
-      };
-      const suggestions: AddressSuggestion[] = (json.addresses ?? [])
-        .map((item) => ({
-          city: item.city ?? "",
-          label:
-            item.formattedAddress ??
-            [
-              item.addressLabel ?? item.street,
-              item.city,
-              item.stateCode,
-              item.postalCode,
-            ]
-              .filter(Boolean)
-              .join(", "),
-          state: item.stateCode ?? "",
-          street: item.addressLabel ?? item.street ?? "",
-          zip: item.postalCode ?? "",
-        }))
-        .filter((item) => item.street && item.label);
-      return { configured: true, suggestions };
-    } catch (error) {
-      console.error("Radar autocomplete failed", error);
-      return { configured: true, suggestions: [] as AddressSuggestion[] };
-    }
-  });
+  .handler(({ data }) => lookupSuggestions(data.query, geoapifyKey()));
 
-export const validateConsignmentAddress = createServerFn({ method: "POST" })
+/**
+ * Advisory map check for a finished address. It never blocks checkout or
+ * mail-in intake: a map match is not proof of delivery and units are not
+ * checked. Shippo still has to return a rate before a shipping order can pay.
+ */
+export const checkAddressMatch = createServerFn({ method: "POST" })
   .inputValidator(
     z.object({
       city: z.string().trim().min(1).max(100),
@@ -98,29 +38,4 @@ export const validateConsignmentAddress = createServerFn({ method: "POST" })
       zip: z.string().trim().min(3).max(20),
     })
   )
-  .handler(async ({ data }): Promise<AddressValidationResult> => {
-    const key = radarKey();
-    if (!key) {
-      return {
-        configured: false,
-        message: "Address saved.",
-        standardizedAddress: null,
-        success: true,
-      };
-    }
-    try {
-      const response = await fetch(buildRadarValidateUrl(data), {
-        headers: { Authorization: key },
-      });
-      if (!response.ok) {
-        console.error(
-          `Address validation unavailable: Radar returned status ${response.status}`
-        );
-        return VALIDATION_UNAVAILABLE;
-      }
-      return interpretRadarValidation(await response.json());
-    } catch (error) {
-      console.error("Address validation unavailable", error);
-      return VALIDATION_UNAVAILABLE;
-    }
-  });
+  .handler(({ data }) => lookupMatch(data, geoapifyKey()));

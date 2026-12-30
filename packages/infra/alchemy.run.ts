@@ -91,6 +91,10 @@ export const Web = Cloudflare.Website.Vite(
         // Cloudflare Email Service binding. Only used when MAIL_MODE is
         // "cloudflare" (production); preview/local capture mail in D1.
         EMAIL: Cloudflare.Email.SendEmail("EMAIL"),
+        // Free-tier address suggestions; empty disables them (manual entry).
+        GEOAPIFY_API_KEY: Config.Redacted("GEOAPIFY_API_KEY").pipe(
+          Config.withDefault(Redacted.make(""))
+        ),
         GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? "",
         GOOGLE_CLIENT_SECRET: Config.Redacted("GOOGLE_CLIENT_SECRET").pipe(
           Config.withDefault(Redacted.make(""))
@@ -106,9 +110,6 @@ export const Web = Cloudflare.Website.Vite(
           (stack.stage === "prod"
             ? "https://pub-0cbd5b44f2c542f2b59bf4e8bca2ffa4.r2.dev"
             : ""),
-        RADAR_SECRET_KEY: Config.Redacted("RADAR_SECRET_KEY").pipe(
-          Config.withDefault(Redacted.make(""))
-        ),
         // Retained for legacy Resend webhook signature setup; never used for
         // outbound mail (all outbound mail goes through Cloudflare Email).
         RESEND_API_KEY: Config.Redacted("RESEND_API_KEY").pipe(
