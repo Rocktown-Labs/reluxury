@@ -40,7 +40,7 @@ vi.mock("@reluxury/db", () => ({
 const context = (id: string) => ({ session: { user: { id } } });
 let database: ReturnType<typeof drizzle>;
 
-it("commits once despite email failure, counts quantities, and serializes last-seat buyers", async () => {
+it("commits once, serializes last-seat buyers, and handles concurrent stock conflicts", async () => {
   const mf = new Miniflare({
     compatibilityDate: "2026-05-01",
     d1Databases: ["DB"],
@@ -149,6 +149,42 @@ it("commits once despite email failure, counts quantities, and serializes last-s
         )
         .first()
     ).toEqual({ orders: 2, quantity: 0, seats: 3 });
+
+    await run(
+      "insert into products(id,title,slug,price,quantity,is_active,created_at,updated_at) values('stock-race','Stock Race','stock-race',0,1,1,1,1)"
+    );
+    for (const id of ["e", "f"]) {
+      await run(
+        `insert into user(id,name,email) values('${id}','QA','${id}@example.invalid')`
+      );
+      await run(
+        `insert into cart_items(id,user_id,product_id,quantity,updated_at) values('${id}','${id}','stock-race',1,1)`
+      );
+    }
+
+    const stockOutcomes = await Promise.all([buy("e"), buy("f")]);
+    expect(stockOutcomes.filter((outcome) => "error" in outcome)).toHaveLength(
+      1
+    );
+    expect(
+      stockOutcomes.filter((outcome) => "orderId" in outcome)
+    ).toHaveLength(1);
+    expect(stockOutcomes.find((outcome) => "error" in outcome)).toEqual({
+      error:
+        "Your cart includes items that no longer have enough stock. Review your cart and try again.",
+    });
+    expect(
+      await db
+        .prepare("select quantity from products where id='stock-race'")
+        .first()
+    ).toEqual({ quantity: 0 });
+    expect(
+      await db
+        .prepare(
+          "select count(*) as count from order_items where product_id='stock-race'"
+        )
+        .first()
+    ).toEqual({ count: 1 });
   } finally {
     await mf.dispose();
   }
