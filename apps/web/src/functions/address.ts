@@ -2,6 +2,13 @@ import { env } from "@reluxury/env/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
+import {
+  VALIDATION_UNAVAILABLE,
+  buildRadarValidateUrl,
+  interpretRadarValidation,
+} from "@/lib/address-validation";
+import type { AddressValidationResult } from "@/lib/address-validation";
+
 export interface AddressSuggestion {
   city: string;
   label: string;
@@ -10,9 +17,7 @@ export interface AddressSuggestion {
   zip: string;
 }
 
-const RADAR_AUTOCOMPLETE_URL =
-  "https://api.radar.io/v1/search/autocomplete";
-const RADAR_VALIDATE_URL = "https://api.radar.io/v1/addresses/validate";
+const RADAR_AUTOCOMPLETE_URL = "https://api.radar.io/v1/search/autocomplete";
 
 function radarKey(): string {
   try {
@@ -64,7 +69,12 @@ export const searchAddresses = createServerFn({ method: "POST" })
           city: item.city ?? "",
           label:
             item.formattedAddress ??
-            [item.addressLabel ?? item.street, item.city, item.stateCode, item.postalCode]
+            [
+              item.addressLabel ?? item.street,
+              item.city,
+              item.stateCode,
+              item.postalCode,
+            ]
               .filter(Boolean)
               .join(", "),
           state: item.stateCode ?? "",
@@ -88,74 +98,29 @@ export const validateConsignmentAddress = createServerFn({ method: "POST" })
       zip: z.string().trim().min(3).max(20),
     })
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<AddressValidationResult> => {
     const key = radarKey();
     if (!key) {
       return {
         configured: false,
         message: "Address saved.",
-        standardizedAddress: null as string | null,
+        standardizedAddress: null,
         success: true,
       };
     }
     try {
-      const response = await fetch(RADAR_VALIDATE_URL, {
-        body: JSON.stringify({
-          addressLabel: data.street,
-          city: data.city,
-          countryCode: "US",
-          postalCode: data.zip,
-          stateCode: data.state,
-        }),
-        headers: {
-          Authorization: key,
-          "Content-Type": "application/json",
-        },
-        method: "POST",
+      const response = await fetch(buildRadarValidateUrl(data), {
+        headers: { Authorization: key },
       });
       if (!response.ok) {
-        throw new Error(`Radar API returned status: ${response.status}`);
+        console.error(
+          `Address validation unavailable: Radar returned status ${response.status}`
+        );
+        return VALIDATION_UNAVAILABLE;
       }
-      const validated = (await response.json()) as {
-        address?: { formattedAddress?: string };
-        result?: {
-          verificationStatus?: "verified" | "partially_verified" | "unverified";
-        };
-      };
-      const status = validated.result?.verificationStatus ?? "unverified";
-      if (status === "verified") {
-        return {
-          configured: true,
-          message: "Address confirmed. Eligible for prepaid shipping label.",
-          standardizedAddress:
-            validated.address?.formattedAddress ?? null,
-          success: true,
-        };
-      }
-      if (status === "partially_verified") {
-        return {
-          configured: true,
-          message:
-            "Address is missing details. Please check the unit, apartment, or suite number.",
-          standardizedAddress:
-            validated.address?.formattedAddress ?? null,
-          success: false,
-        };
-      }
-      return {
-        configured: true,
-        message:
-          "We could not verify this address. Please ensure it is a valid delivery location.",
-        standardizedAddress: null as string | null,
-        success: false,
-      };
+      return interpretRadarValidation(await response.json());
     } catch (error) {
-      console.error("Address validation failed", error);
-      return {
-        configured: true,
-        message: "Address validation service is temporarily unavailable.",
-        standardizedAddress: null as string | null,
-        success: false,
-      };
+      console.error("Address validation unavailable", error);
+      return VALIDATION_UNAVAILABLE;
     }
   });
