@@ -4,9 +4,10 @@ import { env } from "@reluxury/env/server";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { createAuthMiddleware } from "better-auth/api";
-import { admin } from "better-auth/plugins";
+import { admin, mcp } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 
+import { AGENT_CONNECT_PAGE, AGENT_MCP_PATH } from "./agent";
 import type { AuthDb } from "./otp";
 import { ensureConfiguredOwnerAccess, passwordlessOtp } from "./otp";
 import {
@@ -79,6 +80,23 @@ export function createAuth() {
         defaultRole: "customer",
       }),
       passwordlessOtp(),
+      // OAuth for AI agents (MCP). The owner signs in and approves the agent
+      // on /connect-agent; the agent never sees a password or static key.
+      // The authorize gate in routes/api/auth/$.ts forces that consent screen
+      // and limits it to owner/admin staff.
+      mcp({
+        loginPage: AGENT_CONNECT_PAGE,
+        oidcConfig: {
+          accessTokenExpiresIn: 60 * 60,
+          allowPlainCodeChallengeMethod: false,
+          codeExpiresIn: 5 * 60,
+          consentPage: AGENT_CONNECT_PAGE,
+          loginPage: AGENT_CONNECT_PAGE,
+          refreshTokenExpiresIn: 60 * 60 * 24 * 30,
+          requirePKCE: true,
+        },
+        resource: `${env.BETTER_AUTH_URL}${AGENT_MCP_PATH}`,
+      }),
       ...(isStripeWebhookConfigured()
         ? [
             betterAuthStripePlugin({

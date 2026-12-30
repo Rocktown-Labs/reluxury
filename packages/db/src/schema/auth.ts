@@ -198,3 +198,71 @@ export const accountRelations = relations(account, ({ one }) => ({
     references: [user.id],
   }),
 }));
+
+// OAuth tables used by the Better Auth MCP plugin, which lets an owner
+// connect an AI agent through a consent screen instead of a shared secret.
+export const oauthApplication = sqliteTable(
+  "oauth_application",
+  {
+    clientId: text("client_id").notNull().unique(),
+    clientSecret: text("client_secret"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    disabled: integer("disabled", { mode: "boolean" }).default(false),
+    icon: text("icon"),
+    id: text("id").primaryKey(),
+    metadata: text("metadata"),
+    name: text("name").notNull(),
+    redirectUrls: text("redirect_urls").notNull(),
+    type: text("type").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [index("oauth_application_user_id_idx").on(table.userId)]
+);
+
+export const oauthAccessToken = sqliteTable(
+  "oauth_access_token",
+  {
+    accessToken: text("access_token").notNull().unique(),
+    accessTokenExpiresAt: integer("access_token_expires_at", {
+      mode: "timestamp_ms",
+    }).notNull(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthApplication.clientId, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    id: text("id").primaryKey(),
+    refreshToken: text("refresh_token").notNull().unique(),
+    refreshTokenExpiresAt: integer("refresh_token_expires_at", {
+      mode: "timestamp_ms",
+    }).notNull(),
+    scopes: text("scopes").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    index("oauth_access_token_client_id_idx").on(table.clientId),
+    index("oauth_access_token_user_id_idx").on(table.userId),
+  ]
+);
+
+export const oauthConsent = sqliteTable(
+  "oauth_consent",
+  {
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthApplication.clientId, { onDelete: "cascade" }),
+    consentGiven: integer("consent_given", { mode: "boolean" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    id: text("id").primaryKey(),
+    scopes: text("scopes").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+  },
+  (table) => [
+    index("oauth_consent_client_id_idx").on(table.clientId),
+    index("oauth_consent_user_id_idx").on(table.userId),
+  ]
+);

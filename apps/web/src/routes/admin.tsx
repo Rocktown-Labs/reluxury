@@ -57,6 +57,7 @@ import {
 import { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
 
+import AgentAccessCard from "@/components/admin/agent-access";
 import ConsignmentManagement from "@/components/admin/consignment-management";
 import IntakeManagement from "@/components/admin/intake-management";
 import ShiftsManagement from "@/components/admin/shifts-management";
@@ -4245,6 +4246,8 @@ function SettingsAdmin({
           Save Threshold
         </Button>
       </div>
+
+      <AgentAccessCard />
     </div>
   );
 }

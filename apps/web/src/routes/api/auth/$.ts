@@ -1,16 +1,23 @@
 import { createAuth } from "@reluxury/auth";
 import { createFileRoute } from "@tanstack/react-router";
 
+import { gateAgentAuthorize, gateAgentToken } from "@/lib/agent-authorize";
+
 export const Route = createFileRoute("/api/auth/$")({
   server: {
     handlers: {
-      GET: ({ request }) => {
+      GET: async ({ request }) => {
         const auth = createAuth();
-        return auth.handler(request);
+        const gated = await gateAgentAuthorize(auth, request);
+        if (gated instanceof Response) {
+          return gated;
+        }
+        return auth.handler(gated);
       },
-      POST: ({ request }) => {
+      POST: async ({ request }) => {
         const auth = createAuth();
-        return auth.handler(request);
+        const blocked = await gateAgentToken(auth, request);
+        return blocked ?? auth.handler(request);
       },
     },
   },
