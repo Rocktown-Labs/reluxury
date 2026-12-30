@@ -375,11 +375,9 @@ async function startCheckoutSessionForOrder(
   };
 }
 
-interface CheckoutResolution {
-  checkoutUrl?: string;
-  orderId: string;
-  orderNumber: string;
-}
+type CheckoutResolution =
+  | { error: string }
+  | { checkoutUrl?: string; orderId: string; orderNumber: string };
 
 async function tryCaptureLowStock(
   db: AppDb,
@@ -693,6 +691,15 @@ export const createOrder = createServerFn({ method: "POST" })
         });
       }
       await releaseConsignmentClaims(db, claimedConsignmentIds);
+      if (
+        error instanceof Error &&
+        error.message.toLowerCase().includes("insufficient stock")
+      ) {
+        return {
+          error:
+            "Your cart includes items that no longer have enough stock. Review your cart and try again.",
+        };
+      }
       throw error;
     }
 

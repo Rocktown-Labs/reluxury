@@ -470,6 +470,9 @@ function CheckoutComponent() {
       }
 
       const result = await createOrder({ data: { ...payload, checkoutKey } });
+      if ("error" in result) {
+        throw new Error(result.error);
+      }
       committed = true;
       if (result.checkoutUrl) {
         redirecting = true;
