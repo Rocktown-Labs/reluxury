@@ -165,6 +165,7 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
 });
 
 function RootDocument() {
+  const contact = Route.useLoaderData()?.contact ?? null;
   return (
     <html lang="en" className="dark">
       <head>
@@ -177,7 +178,7 @@ function RootDocument() {
             <main className="flex-1">
               <Outlet />
             </main>
-            <Footer />
+            <Footer initialContact={contact} />
           </div>
           <Toaster richColors />
         </QueryClientProvider>

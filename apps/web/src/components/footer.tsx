@@ -2,10 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { MapPin, Phone, Clock, Instagram } from "lucide-react";
 
+import type { BusinessContact } from "@/functions/store";
 import { footerContactQueryOptions } from "@/lib/queries";
 
-export default function Footer() {
-  const { data: contact } = useQuery(footerContactQueryOptions());
+export default function Footer({
+  initialContact,
+}: {
+  initialContact: BusinessContact | null;
+}) {
+  const { data } = useQuery(footerContactQueryOptions());
+  const contact = data ?? initialContact;
   const address =
     contact?.address ?? "14217 Corvallis Rd, Ste F\nMaumelle, AR 72113";
   const phone = contact?.phone ?? "(501) 404-8696";
