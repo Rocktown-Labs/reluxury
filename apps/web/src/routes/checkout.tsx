@@ -14,9 +14,10 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import AddressAutocomplete from "@/components/address-autocomplete";
+import AddressAutocomplete, {
+  AddressMatchHint,
+} from "@/components/address-autocomplete";
 import RequiredMark from "@/components/required-mark";
-import { validateConsignmentAddress } from "@/functions/address";
 import { getCart } from "@/functions/cart";
 import { createOrder, getCheckoutShippingRates } from "@/functions/orders";
 import { cancelCheckout, syncCheckoutSession } from "@/functions/payments";
@@ -402,18 +403,6 @@ function CheckoutComponent() {
           address.error.issues[0]?.message ??
             "Please fill in your shipping address"
         );
-        return;
-      }
-      const validation = await validateConsignmentAddress({
-        data: {
-          city: formData.city.trim(),
-          state: formData.state.trim(),
-          street: formData.address.trim(),
-          zip: formData.zip.trim(),
-        },
-      });
-      if (!validation.success) {
-        toast.error(validation.message);
         return;
       }
     }
@@ -839,6 +828,14 @@ function CheckoutComponent() {
                   />
                 </div>
               </div>
+              <AddressMatchHint
+                address={{
+                  city: formData.city,
+                  state: formData.state,
+                  street: formData.address,
+                  zip: formData.zip,
+                }}
+              />
               <Button
                 variant="outline"
                 className="border-gold/20 text-gold hover:bg-gold/10"

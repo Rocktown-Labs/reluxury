@@ -8,9 +8,10 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
-import AddressAutocomplete from "@/components/address-autocomplete";
+import AddressAutocomplete, {
+  AddressMatchHint,
+} from "@/components/address-autocomplete";
 import RequiredMark from "@/components/required-mark";
-import { validateConsignmentAddress } from "@/functions/address";
 import { submitIntake, uploadIntakePhoto } from "@/functions/intake";
 import { authClient } from "@/lib/auth-client";
 import { formatPhoneNumber, optionalPhoneSchema } from "@/lib/phone";
@@ -44,22 +45,17 @@ const sellContactSchema = z.object({
   phone: optionalPhoneSchema,
 });
 
-async function checkMailInAddress(input: {
+function checkMailInAddress(input: {
   city: string;
   state: string;
   street: string;
   zip: string;
-}): Promise<{ error?: string; notice?: string }> {
+}): { error?: string } {
+  // The map check next to the fields is advisory only and never blocks.
   if (!input.street || !input.city || !input.state || !input.zip) {
     return { error: "Add the address you will ship from" };
   }
-  const validation = await validateConsignmentAddress({ data: input });
-  if (!validation.success) {
-    return { error: validation.message };
-  }
-  return validation.standardizedAddress
-    ? { notice: validation.standardizedAddress }
-    : {};
+  return {};
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -92,7 +88,6 @@ function SellComponent() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [addressSearch, setAddressSearch] = useState("");
-  const [addressNotice, setAddressNotice] = useState("");
 
   const totalPhotos = items.reduce(
     (total, item) => total + item.photos.length,
@@ -167,7 +162,7 @@ function SellComponent() {
       return;
     }
     if (intakeType === "mailin") {
-      const checked = await checkMailInAddress({
+      const checked = checkMailInAddress({
         city: shipCity.trim(),
         state: shipState.trim(),
         street: shipAddress.trim(),
@@ -176,9 +171,6 @@ function SellComponent() {
       if (checked.error) {
         toast.error(checked.error);
         return;
-      }
-      if (checked.notice) {
-        setAddressNotice(checked.notice);
       }
     }
     setIsSubmitting(true);
@@ -449,9 +441,6 @@ function SellComponent() {
               }}
               value={addressSearch}
             />
-            {addressNotice && (
-              <p className="text-xs text-gold">Verified as: {addressNotice}</p>
-            )}
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="intake-address">
@@ -518,6 +507,14 @@ function SellComponent() {
                 </div>
               </div>
             </div>
+            <AddressMatchHint
+              address={{
+                city: shipCity,
+                state: shipState,
+                street: shipAddress,
+                zip: shipZip,
+              }}
+            />
           </div>
         )}
 

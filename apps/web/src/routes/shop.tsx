@@ -44,7 +44,7 @@ const searchSchema = z.object({
   category: z.string().optional(),
   condition: z.string().optional(),
   gender: z.string().optional(),
-  page: z.number().optional(),
+  page: z.coerce.number().int().min(1).optional(),
   search: z.string().optional(),
   size: z.coerce.string().optional(),
   sort: z.enum(["newest", "price_asc", "price_desc", "name"]).optional(),
@@ -122,6 +122,16 @@ function ShopComponent() {
       navigate({
         search: (prev) => ({ ...prev, [key]: value, page: 1 }),
       });
+    },
+    [navigate]
+  );
+
+  const goToPage = useCallback(
+    (page: number) => {
+      navigate({
+        search: (prev) => ({ ...prev, page: page > 1 ? page : undefined }),
+      });
+      window.scrollTo({ behavior: "smooth", top: 0 });
     },
     [navigate]
   );
@@ -217,6 +227,30 @@ function ShopComponent() {
             </Sheet>
           </div>
         </div>
+
+        {/* Category sections */}
+        {categoriesList.length > 0 && (
+          <nav
+            aria-label="Shop sections"
+            className="-mx-4 px-4 lg:mx-0 lg:px-0 overflow-x-auto overscroll-x-contain"
+          >
+            <div className="flex w-max gap-2 pb-1">
+              <SectionChip
+                active={!search.category}
+                label="All"
+                onClick={() => updateFilter("category")}
+              />
+              {categoriesList.map((cat) => (
+                <SectionChip
+                  key={cat.id}
+                  active={search.category === cat.id}
+                  label={cat.name}
+                  onClick={() => updateFilter("category", cat.id)}
+                />
+              ))}
+            </div>
+          </nav>
+        )}
 
         {/* Active Filters */}
         {activeFiltersCount > 0 && (
@@ -337,9 +371,7 @@ function ShopComponent() {
                     size="sm"
                     className="border-gold/10"
                     disabled={productsResult.page <= 1}
-                    onClick={() =>
-                      updateFilter("page", String(productsResult.page - 1))
-                    }
+                    onClick={() => goToPage(productsResult.page - 1)}
                   >
                     Previous
                   </Button>
@@ -351,9 +383,7 @@ function ShopComponent() {
                     size="sm"
                     className="border-gold/10"
                     disabled={productsResult.page >= productsResult.totalPages}
-                    onClick={() =>
-                      updateFilter("page", String(productsResult.page + 1))
-                    }
+                    onClick={() => goToPage(productsResult.page + 1)}
                   >
                     Next
                   </Button>
@@ -364,6 +394,27 @@ function ShopComponent() {
         </div>
       </div>
     </div>
+  );
+}
+
+function SectionChip({
+  active,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`shrink-0 whitespace-nowrap rounded-full border px-4 py-1.5 text-sm transition-colors ${active ? "border-gold bg-gold text-primary-foreground" : "border-gold/20 bg-card text-muted-foreground hover:text-foreground"}`}
+    >
+      {label}
+    </button>
   );
 }
 
