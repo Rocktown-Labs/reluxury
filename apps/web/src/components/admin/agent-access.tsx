@@ -20,7 +20,7 @@ function formatDate(value: Date | string) {
 }
 
 /**
- * Owner/admin card: the address to give an AI agent, the agents connected
+ * Owner-only card: the address to give an AI agent, the agents connected
  * now, and a Disconnect button for each. Hidden for other staff.
  */
 export default function AgentAccessCard() {

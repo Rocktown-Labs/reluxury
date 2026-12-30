@@ -15,6 +15,8 @@ import { createDb } from "@reluxury/db";
 import { staffMembers } from "@reluxury/db/schema";
 import { eq, and } from "drizzle-orm";
 
+import { canUseAgent } from "@/lib/agent-owner";
+
 export type CookieSession = Awaited<
   ReturnType<ReturnType<typeof createAuth>["api"]["getSession"]>
 >;
@@ -50,7 +52,7 @@ export function isAgentRequest(request: Request): boolean {
 
 /**
  * Agent tokens are honoured only on the MCP endpoint, and only for active
- * owner/admin staff. Server functions the MCP tools call run inside that
+ * the active store owner. Server functions the MCP tools call run inside that
  * same request, so they see the agent as the owner who approved it, while a
  * token sent anywhere else is ignored.
  */
@@ -71,7 +73,7 @@ export async function resolveAgent(request: Request): Promise<{
     return null;
   }
   const staff = await loadStaff(principal.user.id);
-  if (!staff?.isActive || (staff.role !== "owner" && staff.role !== "admin")) {
+  if (!canUseAgent(staff)) {
     return null;
   }
   return {

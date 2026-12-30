@@ -74,13 +74,11 @@ function ConnectAgentPage() {
       <Shell>
         <Card>
           <CardHeader>
-            <CardTitle>
-              Only the owner or an admin can connect an agent
-            </CardTitle>
+            <CardTitle>Only the store owner can connect an agent</CardTitle>
             <CardDescription>
               {state.userEmail
-                ? `You are signed in as ${state.userEmail}, which does not have owner or admin access.`
-                : "Sign in with an owner or admin account and try again."}
+                ? `You are signed in as ${state.userEmail}, which is not the store owner account.`
+                : "Sign in with the store owner account and try again."}
             </CardDescription>
           </CardHeader>
           <CardFooter>
@@ -102,8 +100,8 @@ function ConnectAgentPage() {
         <div className="space-y-2 text-center">
           <h1 className="font-semibold text-2xl">Connect your AI agent</h1>
           <p className="text-muted-foreground">
-            Sign in with your owner or admin account. Next you will see exactly
-            what the agent is asking for, and you can allow or deny it.
+            Sign in with the store owner account. Next you will see exactly what
+            the agent is asking for, and you can allow or deny it.
           </p>
         </div>
         <PasswordlessAuthForm redirectTo={redirectTo} />

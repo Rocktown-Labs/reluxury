@@ -5,8 +5,8 @@ import { createServerFn } from "@tanstack/react-start";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
+import { canUseAgent } from "@/lib/agent-owner";
 import { auditAction } from "@/lib/audit";
-import { isFullAccess } from "@/lib/staff-auth";
 import { authMiddleware } from "@/middleware/auth";
 
 interface PendingConsent {
@@ -72,7 +72,7 @@ export const getAgentConnectState = createServerFn({ method: "GET" })
       }
     }
     return {
-      canConnect: isFullAccess(session),
+      canConnect: canUseAgent(session?.staff),
       client,
       signedIn: Boolean(session),
       userEmail: session?.user.email ?? null,
@@ -83,8 +83,8 @@ export const getAgentConnectState = createServerFn({ method: "GET" })
 export const adminListAgentConnections = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
-    if (!isFullAccess(context.session) || !context.session) {
-      throw new Error("Forbidden: owner or admin access required");
+    if (!context.session || !canUseAgent(context.session.staff)) {
+      throw new Error("Forbidden: only the store owner can manage AI agents");
     }
     const rows = await createDb()
       .select({
@@ -137,8 +137,8 @@ export const adminRevokeAgentConnection = createServerFn({ method: "POST" })
   .inputValidator(z.object({ clientId: z.string().min(1).max(200) }))
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    if (!isFullAccess(context.session) || !context.session) {
-      throw new Error("Forbidden: owner or admin access required");
+    if (!context.session || !canUseAgent(context.session.staff)) {
+      throw new Error("Forbidden: only the store owner can manage AI agents");
     }
     // An agent cannot disconnect itself or other agents through its tools.
     if (context.session.agent) {

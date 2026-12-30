@@ -1,6 +1,7 @@
 import type { createAuth } from "@reluxury/auth";
 import { AGENT_CONNECT_PAGE } from "@reluxury/auth/agent";
 
+import { canUseAgent } from "@/lib/agent-owner";
 import { encodePendingAuthorize } from "@/lib/agent-pending";
 import { loadStaff } from "@/lib/agent-principal";
 
@@ -19,7 +20,7 @@ function redirectTo(location: URL): Response {
  *
  * - Signed-out visitors go to the connect page to sign in first, so Better
  *   Auth never has to resume the flow from a login cookie.
- * - Only active owner/admin staff can approve an agent.
+ * - Only the active store owner can approve an agent.
  * - `prompt=consent` is forced, so every new connection shows the consent
  *   screen. Without it, a crafted link could mint a token silently for an
  *   owner who is already signed in.
@@ -44,7 +45,7 @@ export async function gateAgentAuthorize(
     return redirectTo(connectUrl);
   }
   const staff = await loadStaff(session.user.id);
-  if (!staff?.isActive || (staff.role !== "owner" && staff.role !== "admin")) {
+  if (!canUseAgent(staff)) {
     connectUrl.searchParams.set("error", "not_allowed");
     return redirectTo(connectUrl);
   }

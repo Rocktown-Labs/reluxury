@@ -412,12 +412,11 @@ describe("agent access tokens", () => {
     ).toBeNull();
   });
 
-  it("only lets active owners and admins act through an agent", async () => {
+  it("only lets the active store owner act through an agent", async () => {
     await seedAgent({ role: "admin", token: "admin", userId: "u-admin" });
     await seedAgent({ role: "manager", token: "manager", userId: "u-mgr" });
     await seedAgent({ staffActive: false, token: "former", userId: "u-old" });
-    const admin = await resolveAgent(mcpRequest("admin"));
-    expect(admin?.staff.role).toBe("admin");
+    expect(await resolveAgent(mcpRequest("admin"))).toBeNull();
     expect(await resolveAgent(mcpRequest("manager"))).toBeNull();
     expect(await resolveAgent(mcpRequest("former"))).toBeNull();
   });
@@ -488,7 +487,8 @@ describe("agent access tokens", () => {
       expect(new URLSearchParams(pending ?? "").get("client_id")).toBe("c1");
     });
 
-    it("forces the consent screen for owners and blocks other staff", async () => {
+    it("forces the consent screen for the owner and blocks other staff", async () => {
+      await seedAgent({ role: "admin", token: "a", userId: "u-adm2" });
       await seedAgent({ role: "manager", token: "m", userId: "u-mgr2" });
       await seedAgent({ role: "owner", token: "o", userId: "u-own2" });
       const authorize =
@@ -498,6 +498,13 @@ describe("agent access tokens", () => {
         new Request(authorize)
       );
       expect((manager as Response).headers.get("Location")).toContain(
+        "error=not_allowed"
+      );
+      const admin = await gateAgentAuthorize(
+        fakeAuth(null, { user: { banned: false, id: "u-adm2" } }),
+        new Request(authorize)
+      );
+      expect((admin as Response).headers.get("Location")).toContain(
         "error=not_allowed"
       );
       const owner = await gateAgentAuthorize(
